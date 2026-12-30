@@ -34,6 +34,15 @@ func buildFmtChunk(audioFormat uint16, channels uint16, sampleRate uint32, bitsP
 	return buf
 }
 
+func buildExtensibleFmtChunk(channels uint16, sampleRate uint32, bitsPerSample uint16, validBits uint16, subFormat [16]byte) []byte {
+	buf := make([]byte, 40)
+	copy(buf[:16], buildFmtChunk(0xFFFE, channels, sampleRate, bitsPerSample))
+	binary.LittleEndian.PutUint16(buf[16:18], 22)
+	binary.LittleEndian.PutUint16(buf[18:20], validBits)
+	copy(buf[24:40], subFormat[:])
+	return buf
+}
+
 func buildWAV(chunks ...wavChunk) []byte {
 	var body bytes.Buffer
 	body.WriteString("WAVE")
@@ -327,6 +336,32 @@ func TestMalformedAndTruncated(t *testing.T) {
 				},
 			),
 		},
+		{
+			name: "excessive channel count",
+			raw: buildWAV(
+				wavChunk{
+					id:   [4]byte{'f', 'm', 't', ' '},
+					data: buildFmtChunk(1, 257, 44100, 16),
+				},
+				wavChunk{
+					id:   [4]byte{'d', 'a', 't', 'a'},
+					data: []byte{0, 0},
+				},
+			),
+		},
+		{
+			name: "out-of-range sample rate",
+			raw: buildWAV(
+				wavChunk{
+					id:   [4]byte{'f', 'm', 't', ' '},
+					data: buildFmtChunk(1, 1, 0xFFFFFFFF, 16),
+				},
+				wavChunk{
+					id:   [4]byte{'d', 'a', 't', 'a'},
+					data: []byte{0, 0},
+				},
+			),
+		},
 	}
 
 	for _, tc := range tests {
@@ -358,4 +393,92 @@ func TestMalformedAndTruncated(t *testing.T) {
 			t.Errorf("NextPacket err = %v, want io.ErrUnexpectedEOF", err)
 		}
 	})
+}
+
+func TestExtensibleValidBitsPerSample(t *testing.T) {
+	subformatPCM := [16]byte{
+		0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+		0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
+	}
+
+	tests := []struct {
+		name      string
+		validBits uint16
+		wantErr   bool
+	}{
+		{
+			name:      "zero valid bits accepted",
+			validBits: 0,
+			wantErr:   false,
+		},
+		{
+			name:      "20 valid bits in 24-bit container accepted",
+			validBits: 20,
+			wantErr:   false,
+		},
+		{
+			name:      "valid bits exceeding container rejected",
+			validBits: 25,
+			wantErr:   true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := buildWAV(
+				wavChunk{
+					id:   [4]byte{'f', 'm', 't', ' '},
+					data: buildExtensibleFmtChunk(1, 48000, 24, tc.validBits, subformatPCM),
+				},
+				wavChunk{
+					id:   [4]byte{'d', 'a', 't', 'a'},
+					data: []byte{0, 0, 0},
+				},
+			)
+			d, err := wav.NewDemuxer(bytes.NewReader(raw))
+			if tc.wantErr {
+				if err == nil {
+					t.Errorf("NewDemuxer succeeded, want error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("NewDemuxer failed: %v", err)
+			}
+			streams := d.Streams()
+			if len(streams) != 1 || streams[0].Codec != codec.PCM_S24LE {
+				t.Errorf("Streams = %+v, want single PCM_S24LE stream", streams)
+			}
+		})
+	}
+}
+
+func TestTrailingJunkAfterRIFF(t *testing.T) {
+	pcmData := []byte{1, 0, 2, 0}
+	raw := buildWAV(
+		wavChunk{
+			id:   [4]byte{'f', 'm', 't', ' '},
+			data: buildFmtChunk(1, 1, 8000, 16),
+		},
+		wavChunk{
+			id:   [4]byte{'d', 'a', 't', 'a'},
+			data: pcmData,
+		},
+	)
+	raw = append(raw, []byte("ID3\x03\x00\x00\x00\x00\x00\x00trailing")...)
+
+	d, err := wav.NewDemuxer(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("NewDemuxer failed: %v", err)
+	}
+	pkt, err := d.NextPacket()
+	if err != nil {
+		t.Fatalf("NextPacket failed: %v", err)
+	}
+	if !bytes.Equal(pkt.Data, pcmData) {
+		t.Errorf("packet data = %v, want %v", pkt.Data, pcmData)
+	}
+	if _, err := d.NextPacket(); !errors.Is(err, io.EOF) {
+		t.Errorf("second NextPacket err = %v, want io.EOF", err)
+	}
 }

@@ -22,6 +22,8 @@ const (
 
 	packetFrames    = 1024
 	maxFmtChunkSize = 1 << 20
+	maxChannels     = 256
+	maxSampleRate   = 1 << 24
 )
 
 var (
@@ -113,17 +115,11 @@ func NewDemuxer(r io.Reader) (media.Demuxer, error) {
 				return nil, err
 			}
 			hasFmt = true
-			if hasData {
-				break
-			}
 		case [4]byte{'d', 'a', 't', 'a'}:
 			dataOffset = baseOffset + rr.Offset()
 			dataSize = int64(chunk.Size)
 			hasData = true
-			if hasFmt {
-				break
-			}
-			if !isSeeker {
+			if !hasFmt && !isSeeker {
 				return nil, errors.New("wav: data chunk precedes fmt chunk on non-seekable reader")
 			}
 		}
@@ -172,16 +168,17 @@ func NewDemuxer(r io.Reader) (media.Demuxer, error) {
 func parseFmtChunk(b []byte) (codec.ID, int, int, int, error) {
 	audioFormat := binary.LittleEndian.Uint16(b[0:2])
 	channels := int(binary.LittleEndian.Uint16(b[2:4]))
-	sampleRate := int(binary.LittleEndian.Uint32(b[4:8]))
+	rawSampleRate := binary.LittleEndian.Uint32(b[4:8])
 	blockAlign := int(binary.LittleEndian.Uint16(b[12:14]))
 	bitsPerSample := int(binary.LittleEndian.Uint16(b[14:16]))
 
-	if channels <= 0 {
+	if channels <= 0 || channels > maxChannels {
 		return "", 0, 0, 0, fmt.Errorf("wav: invalid channel count %d", channels)
 	}
-	if sampleRate <= 0 {
-		return "", 0, 0, 0, fmt.Errorf("wav: invalid sample rate %d", sampleRate)
+	if rawSampleRate == 0 || rawSampleRate > maxSampleRate {
+		return "", 0, 0, 0, fmt.Errorf("wav: invalid sample rate %d", rawSampleRate)
 	}
+	sampleRate := int(rawSampleRate)
 	if blockAlign <= 0 {
 		return "", 0, 0, 0, fmt.Errorf("wav: invalid block align %d", blockAlign)
 	}
@@ -200,6 +197,10 @@ func parseFmtChunk(b []byte) (codec.ID, int, int, int, error) {
 		cbSize := binary.LittleEndian.Uint16(b[16:18])
 		if cbSize < 22 {
 			return "", 0, 0, 0, fmt.Errorf("wav: invalid extensible cbSize %d", cbSize)
+		}
+		validBits := int(binary.LittleEndian.Uint16(b[18:20]))
+		if validBits > bitsPerSample {
+			return "", 0, 0, 0, fmt.Errorf("wav: valid bits per sample %d exceeds bits per sample %d", validBits, bitsPerSample)
 		}
 		var subFormat [16]byte
 		copy(subFormat[:], b[24:40])
