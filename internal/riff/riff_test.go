@@ -182,7 +182,7 @@ func TestReaderErrors(t *testing.T) {
 	})
 
 	t.Run("truncated unread chunk payload", func(t *testing.T) {
-		data := []byte("RIFF\x10\x00\x00\x00WAVEJUNK\x08\x00\x00\x00\x01\x02")
+		data := []byte("RIFF\x14\x00\x00\x00WAVEJUNK\x08\x00\x00\x00\x01\x02")
 		rr, err := riff.NewReader(bytes.NewReader(data))
 		if err != nil {
 			t.Fatalf("NewReader failed: %v", err)
@@ -192,6 +192,194 @@ func TestReaderErrors(t *testing.T) {
 		}
 		if _, err := rr.Next(); !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Errorf("Next(2) err = %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+}
+
+func TestReaderRIFFBoundary(t *testing.T) {
+	base := buildRIFF([4]byte{'W', 'A', 'V', 'E'}, []struct {
+		id   [4]byte
+		data []byte
+	}{
+		{
+			id:   [4]byte{'T', 'E', 'S', 'T'},
+			data: []byte{1, 2, 3, 4},
+		},
+	})
+
+	trailingCases := []struct {
+		name  string
+		extra []byte
+	}{
+		{
+			name:  "trailing fewer than 8 bytes",
+			extra: []byte{0xde, 0xad, 0xbe},
+		},
+		{
+			name:  "trailing 8 or more bytes",
+			extra: []byte("ID3\x03\x00\x00\x00\x00\x00\x00extra"),
+		},
+	}
+
+	for _, tc := range trailingCases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := append(append([]byte(nil), base...), tc.extra...)
+			rr, err := riff.NewReader(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatalf("NewReader failed: %v", err)
+			}
+			c, err := rr.Next()
+			if err != nil {
+				t.Fatalf("Next(1) failed: %v", err)
+			}
+			if got, want := c.ID, [4]byte{'T', 'E', 'S', 'T'}; got != want {
+				t.Errorf("chunk ID = %q, want %q", got, want)
+			}
+			if _, err := rr.Next(); !errors.Is(err, io.EOF) {
+				t.Errorf("Next(2) err = %v, want io.EOF", err)
+			}
+		})
+	}
+
+	t.Run("odd final chunk omitting pad byte before trailing junk", func(t *testing.T) {
+		// RIFF size = 4 (WAVE) + 8 (hdr) + 3 (payload) = 15, omitting pad byte.
+		raw := []byte("RIFF\x0f\x00\x00\x00WAVEODD \x03\x00\x00\x00abcTRAILINGJUNK")
+		rr, err := riff.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("NewReader failed: %v", err)
+		}
+		c, err := rr.Next()
+		if err != nil {
+			t.Fatalf("Next(1) failed: %v", err)
+		}
+		if got, want := c.Size, uint32(3); got != want {
+			t.Errorf("chunk Size = %d, want %d", got, want)
+		}
+		got, err := io.ReadAll(rr)
+		if err != nil {
+			t.Fatalf("ReadAll failed: %v", err)
+		}
+		if string(got) != "abc" {
+			t.Errorf("chunk data = %q, want %q", got, "abc")
+		}
+		if _, err := rr.Next(); !errors.Is(err, io.EOF) {
+			t.Errorf("Next(2) err = %v, want io.EOF", err)
+		}
+	})
+
+	t.Run("subchunk header truncated by RIFF size", func(t *testing.T) {
+		// RIFF size = 8 leaves only 4 bytes after WAVE even though more bytes follow.
+		raw := []byte("RIFF\x08\x00\x00\x00WAVEJUNK\x04\x00\x00\x00\x01\x02\x03\x04")
+		rr, err := riff.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("NewReader failed: %v", err)
+		}
+		if _, err := rr.Next(); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("Next err = %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+
+	t.Run("subchunk payload extends past RIFF size", func(t *testing.T) {
+		// RIFF size = 14 leaves only 2 bytes for JUNK payload, but JUNK declares 8 bytes.
+		raw := []byte("RIFF\x0e\x00\x00\x00WAVEJUNK\x08\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08")
+		rr, err := riff.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("NewReader failed: %v", err)
+		}
+		if _, err := rr.Next(); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("Next err = %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+}
+
+type countingReadSeeker struct {
+	rs        io.ReadSeeker
+	readBytes int64
+	seekCalls int
+}
+
+func (c *countingReadSeeker) Read(p []byte) (int, error) {
+	n, err := c.rs.Read(p)
+	c.readBytes += int64(n)
+	return n, err
+}
+
+func (c *countingReadSeeker) Seek(offset int64, whence int) (int64, error) {
+	c.seekCalls++
+	return c.rs.Seek(offset, whence)
+}
+
+func TestReaderSeekSkip(t *testing.T) {
+	const skipSize = 64 * 1024
+	raw := buildRIFF([4]byte{'W', 'A', 'V', 'E'}, []struct {
+		id   [4]byte
+		data []byte
+	}{
+		{
+			id:   [4]byte{'J', 'U', 'N', 'K'},
+			data: make([]byte, skipSize),
+		},
+		{
+			id:   [4]byte{'N', 'E', 'X', 'T'},
+			data: []byte("ok"),
+		},
+	})
+
+	t.Run("skips unread chunk with Seek", func(t *testing.T) {
+		crs := &countingReadSeeker{
+			rs: bytes.NewReader(raw),
+		}
+		rr, err := riff.NewReader(crs)
+		if err != nil {
+			t.Fatalf("NewReader failed: %v", err)
+		}
+		c, err := rr.Next()
+		if err != nil {
+			t.Fatalf("Next(1) failed: %v", err)
+		}
+		if got, want := c.ID, [4]byte{'J', 'U', 'N', 'K'}; got != want {
+			t.Errorf("chunk 1 ID = %q, want %q", got, want)
+		}
+
+		c, err = rr.Next()
+		if err != nil {
+			t.Fatalf("Next(2) failed: %v", err)
+		}
+		if got, want := c.ID, [4]byte{'N', 'E', 'X', 'T'}; got != want {
+			t.Errorf("chunk 2 ID = %q, want %q", got, want)
+		}
+		data, err := io.ReadAll(rr)
+		if err != nil {
+			t.Fatalf("ReadAll failed: %v", err)
+		}
+		if string(data) != "ok" {
+			t.Errorf("chunk 2 data = %q, want %q", data, "ok")
+		}
+		if crs.seekCalls == 0 {
+			t.Errorf("seekCalls = 0, want > 0")
+		}
+		if crs.readBytes >= skipSize {
+			t.Errorf("readBytes = %d, want < %d", crs.readBytes, skipSize)
+		}
+	})
+
+	t.Run("truncated unread chunk still fails on ReadSeeker", func(t *testing.T) {
+		truncated := raw[:100]
+		crs := &countingReadSeeker{
+			rs: bytes.NewReader(truncated),
+		}
+		rr, err := riff.NewReader(crs)
+		if err != nil {
+			t.Fatalf("NewReader failed: %v", err)
+		}
+		if _, err := rr.Next(); err != nil {
+			t.Fatalf("Next(1) failed: %v", err)
+		}
+		if _, err := rr.Next(); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("Next(2) err = %v, want io.ErrUnexpectedEOF", err)
+		}
+		if crs.seekCalls == 0 {
+			t.Errorf("seekCalls = 0, want > 0")
 		}
 	})
 }

@@ -75,27 +75,32 @@ func (r *Reader) Offset() int64 {
 // Next advances to the next subchunk, skipping any unread bytes and word-alignment padding from the previous chunk.
 func (r *Reader) Next() (Chunk, error) {
 	if r.chunkRem > 0 {
-		n, err := io.CopyN(io.Discard, r.r, r.chunkRem)
-		r.pos += n
-		r.chunkRem -= n
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return Chunk{}, io.ErrUnexpectedEOF
-			}
+		if err := r.skip(r.chunkRem); err != nil {
 			return Chunk{}, err
 		}
 	}
+
+	riffEnd := 8 + int64(r.size)
 	if r.pad > 0 {
-		var b [1]byte
-		n, err := io.ReadFull(r.r, b[:])
-		r.pos += int64(n)
 		r.pad = 0
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return Chunk{}, io.EOF
+		if r.pos < riffEnd {
+			var b [1]byte
+			n, err := io.ReadFull(r.r, b[:])
+			r.pos += int64(n)
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					return Chunk{}, io.EOF
+				}
+				return Chunk{}, err
 			}
-			return Chunk{}, err
 		}
+	}
+
+	if r.pos >= riffEnd {
+		return Chunk{}, io.EOF
+	}
+	if riffEnd-r.pos < 8 {
+		return Chunk{}, io.ErrUnexpectedEOF
 	}
 
 	var hdr [8]byte
@@ -107,12 +112,49 @@ func (r *Reader) Next() (Chunk, error) {
 	var id [4]byte
 	copy(id[:], hdr[0:4])
 	size := binary.LittleEndian.Uint32(hdr[4:8])
+	if int64(size) > riffEnd-r.pos {
+		return Chunk{}, io.ErrUnexpectedEOF
+	}
 	r.chunkRem = int64(size)
 	r.pad = int64(size & 1)
 	return Chunk{
 		ID:   id,
 		Size: size,
 	}, nil
+}
+
+func (r *Reader) skip(n int64) error {
+	if rs, ok := r.r.(io.ReadSeeker); ok {
+		if n > 1 {
+			if _, err := rs.Seek(n-1, io.SeekCurrent); err != nil {
+				return err
+			}
+			r.pos += n - 1
+			r.chunkRem -= n - 1
+		}
+		var b [1]byte
+		readN, err := io.ReadFull(r.r, b[:])
+		r.pos += int64(readN)
+		r.chunkRem -= int64(readN)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return io.ErrUnexpectedEOF
+			}
+			return err
+		}
+		return nil
+	}
+
+	written, err := io.CopyN(io.Discard, r.r, n)
+	r.pos += written
+	r.chunkRem -= written
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return io.ErrUnexpectedEOF
+		}
+		return err
+	}
+	return nil
 }
 
 // Read reads payload bytes from the current subchunk.
