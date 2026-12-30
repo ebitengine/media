@@ -1,0 +1,132 @@
+name: Test
+
+on: [push, pull_request]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test -v -shuffle=on ./...
+
+  test-386:
+    name: Test (386) on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: go vet
+        run: env GOARCH=386 go vet ./...
+      - name: go test
+        run: env GOARCH=386 go test -v -shuffle=on ./...
+
+  test-race:
+    name: Test (race)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: go test
+        run: go test -v -race -shuffle=on ./...
+
+  checks:
+    name: Checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt -s
+        run: |
+          files=$(git ls-files -z '*.go' | xargs -0 gofmt -s -l)
+          if [ -n "$files" ]; then
+            echo "These files are not formatted with gofmt -s:"
+            echo "$files"
+            exit 1
+          fi
+      - name: Cross-target checks
+        run: |
+          env GOOS=wasip1 GOARCH=wasm go vet ./...
+          env GOOS=linux GOARCH=arm64 go vet ./...
+          env CGO_ENABLED=0 GOOS=ios GOARCH=arm64 go build ./...
+          env CGO_ENABLED=0 GOOS=android GOARCH=arm64 go vet ./...
+
+  wasm:
+    name: Test WebAssembly in Chrome
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: browser-actions/setup-chrome@v2
+      - name: Install wasmbrowsertest
+        run: |
+          wasmbrowsertest_version=eec8f6b3828fd793968ed35171566ab20de7b4cc
+          go install github.com/agnivade/wasmbrowsertest@${wasmbrowsertest_version}
+          mv "$(go env GOPATH)/bin/wasmbrowsertest" "$(go env GOPATH)/bin/go_js_wasm_exec"
+          go install github.com/agnivade/wasmbrowsertest/cmd/cleanenv@${wasmbrowsertest_version}
+      - name: go vet
+        run: env GOOS=js GOARCH=wasm go vet ./...
+      - name: go test
+        run: |
+          echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          max_attempts=3
+          for i in $(seq 1 $max_attempts); do
+            log="$RUNNER_TEMP/wasm-test-$i.log"
+            set -o pipefail
+            if env GOOS=js GOARCH=wasm cleanenv -remove-prefix GITHUB_ -remove-prefix JAVA_ -remove-prefix PSModulePath -remove-prefix STATS_ -remove-prefix RUNNER_ -- go test -v -shuffle=on ./... 2>&1 | tee "$log"; then
+              break
+            fi
+            if ! grep -q "websocket url timeout reached" "$log"; then
+              exit 1
+            fi
+            if [ "$i" -eq "$max_attempts" ]; then
+              echo "All $max_attempts attempts failed."
+              exit 1
+            fi
+            echo "Attempt $i failed with Chrome startup timeout. Retrying in 10 seconds..."
+            sleep 10
+          done
