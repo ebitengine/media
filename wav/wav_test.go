@@ -8,12 +8,12 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/ebitengine/media"
-	"github.com/ebitengine/media/codec"
-	"github.com/ebitengine/media/container/wav"
+	"github.com/ebitengine/media/wav"
 )
 
 type wavChunk struct {
@@ -77,8 +77,11 @@ func (ro readerOnly) Read(p []byte) (int, error) {
 func TestUnknownAndOddChunks(t *testing.T) {
 	// 4 frames of 16-bit mono PCM
 	pcmData := make([]byte, 8)
+	want := make([]float32, 4)
 	for i := range 4 {
-		binary.LittleEndian.PutUint16(pcmData[i*2:], uint16(int16(i*1000)))
+		v := int16(i * 1000)
+		binary.LittleEndian.PutUint16(pcmData[i*2:], uint16(v))
+		want[i] = float32(v) / 32768.0
 	}
 
 	raw := buildWAV(
@@ -104,16 +107,16 @@ func TestUnknownAndOddChunks(t *testing.T) {
 		},
 	)
 
-	d, err := wav.NewDemuxer(bytes.NewReader(raw))
+	d, err := wav.NewDecoder(bytes.NewReader(raw))
 	if err != nil {
-		t.Fatalf("NewDemuxer failed: %v", err)
+		t.Fatalf("NewDecoder failed: %v", err)
 	}
 
 	streams := d.Streams()
 	if len(streams) != 1 {
 		t.Fatalf("len(Streams) = %d, want 1", len(streams))
 	}
-	if streams[0].Codec != codec.PCM_S16LE || streams[0].SampleRate != 8000 || streams[0].Channels != 1 {
+	if streams[0].Type != media.MediaTypeAudio || streams[0].SampleRate != 8000 || streams[0].Channels != 1 {
 		t.Errorf("unexpected stream info: %+v", streams[0])
 	}
 	if wantDur := 500 * time.Microsecond; streams[0].Duration != wantDur {
@@ -126,15 +129,23 @@ func TestUnknownAndOddChunks(t *testing.T) {
 		t.Errorf("Streams() did not return a defensive copy")
 	}
 
-	pkt, err := d.NextPacket()
+	frame, err := d.NextFrame()
 	if err != nil {
-		t.Fatalf("NextPacket failed: %v", err)
+		t.Fatalf("NextFrame failed: %v", err)
 	}
-	if !bytes.Equal(pkt.Data, pcmData) {
-		t.Errorf("packet data = %v, want %v", pkt.Data, pcmData)
+	if frame.StreamIndex != 0 || frame.Type != media.MediaTypeAudio || frame.SampleRate != 8000 || frame.Channels != 1 {
+		t.Errorf("unexpected frame metadata: %+v", frame)
 	}
-	if _, err := d.NextPacket(); !errors.Is(err, io.EOF) {
-		t.Errorf("second NextPacket err = %v, want io.EOF", err)
+	if len(frame.Samples) != len(want) {
+		t.Fatalf("len(Samples) = %d, want %d", len(frame.Samples), len(want))
+	}
+	for i, w := range want {
+		if frame.Samples[i] != w {
+			t.Errorf("Samples[%d] = %v, want %v", i, frame.Samples[i], w)
+		}
+	}
+	if _, err := d.NextFrame(); !errors.Is(err, io.EOF) {
+		t.Errorf("second NextFrame err = %v, want io.EOF", err)
 	}
 }
 
@@ -158,59 +169,54 @@ func TestSeekBehavior(t *testing.T) {
 		},
 	)
 
-	d, err := wav.NewDemuxer(bytes.NewReader(raw))
+	d, err := wav.NewDecoder(bytes.NewReader(raw))
 	if err != nil {
-		t.Fatalf("NewDemuxer failed: %v", err)
-	}
-
-	// Invalid stream index
-	if err := d.Seek(1, 0); err == nil {
-		t.Errorf("Seek(streamIndex=1) succeeded, want error")
+		t.Fatalf("NewDecoder failed: %v", err)
 	}
 
 	// Seek to middle (500ms -> frame 500)
-	if err := d.Seek(0, 500*time.Millisecond); err != nil {
+	if err := d.Seek(500 * time.Millisecond); err != nil {
 		t.Fatalf("Seek(500ms) failed: %v", err)
 	}
-	pkt, err := d.NextPacket()
+	frame, err := d.NextFrame()
 	if err != nil {
-		t.Fatalf("NextPacket after Seek(500ms) failed: %v", err)
+		t.Fatalf("NextFrame after Seek(500ms) failed: %v", err)
 	}
-	if pkt.PTS != 500*time.Millisecond {
-		t.Errorf("PTS = %v, want 500ms", pkt.PTS)
+	if frame.PTS != 500*time.Millisecond {
+		t.Errorf("PTS = %v, want 500ms", frame.PTS)
 	}
-	if got := int16(binary.LittleEndian.Uint16(pkt.Data[0:2])); got != 500 {
-		t.Errorf("first sample at 500ms = %d, want 500", got)
+	if want := float32(500) / 32768.0; frame.Samples[0] != want {
+		t.Errorf("first sample at 500ms = %v, want %v", frame.Samples[0], want)
 	}
 
 	// Negative seek clamps to 0
-	if err := d.Seek(0, -100*time.Millisecond); err != nil {
+	if err := d.Seek(-100 * time.Millisecond); err != nil {
 		t.Fatalf("Seek(-100ms) failed: %v", err)
 	}
-	pkt, err = d.NextPacket()
+	frame, err = d.NextFrame()
 	if err != nil {
-		t.Fatalf("NextPacket after Seek(-100ms) failed: %v", err)
+		t.Fatalf("NextFrame after Seek(-100ms) failed: %v", err)
 	}
-	if pkt.PTS != 0 {
-		t.Errorf("PTS = %v, want 0", pkt.PTS)
+	if frame.PTS != 0 {
+		t.Errorf("PTS = %v, want 0", frame.PTS)
 	}
-	if got := int16(binary.LittleEndian.Uint16(pkt.Data[0:2])); got != 0 {
-		t.Errorf("first sample at 0 = %d, want 0", got)
+	if frame.Samples[0] != 0 {
+		t.Errorf("first sample at 0 = %v, want 0", frame.Samples[0])
 	}
 
 	// Seek to end and past end both clamp to EOF
 	for _, ts := range []time.Duration{time.Second, 5 * time.Second} {
-		if err := d.Seek(0, ts); err != nil {
+		if err := d.Seek(ts); err != nil {
 			t.Fatalf("Seek(%v) failed: %v", ts, err)
 		}
-		if _, err := d.NextPacket(); !errors.Is(err, io.EOF) {
-			t.Errorf("NextPacket after Seek(%v) err = %v, want io.EOF", ts, err)
+		if _, err := d.NextFrame(); !errors.Is(err, io.EOF) {
+			t.Errorf("NextFrame after Seek(%v) err = %v, want io.EOF", ts, err)
 		}
 	}
 }
 
 func TestNonSeekableReader(t *testing.T) {
-	pcmData := []byte{1, 2, 3, 4}
+	pcmData := []byte{0, 0, 0, 0x40}
 	raw := buildWAV(
 		wavChunk{
 			id:   [4]byte{'f', 'm', 't', ' '},
@@ -222,26 +228,26 @@ func TestNonSeekableReader(t *testing.T) {
 		},
 	)
 
-	d, err := wav.NewDemuxer(readerOnly{
+	d, err := wav.NewDecoder(readerOnly{
 		r: bytes.NewReader(raw),
 	})
 	if err != nil {
-		t.Fatalf("NewDemuxer failed: %v", err)
+		t.Fatalf("NewDecoder failed: %v", err)
 	}
-	if err := d.Seek(0, 0); !errors.Is(err, media.ErrSeekNotSupported) {
+	if err := d.Seek(0); !errors.Is(err, media.ErrSeekNotSupported) {
 		t.Errorf("Seek err = %v, want media.ErrSeekNotSupported", err)
 	}
-	pkt, err := d.NextPacket()
+	frame, err := d.NextFrame()
 	if err != nil {
-		t.Fatalf("NextPacket failed: %v", err)
+		t.Fatalf("NextFrame failed: %v", err)
 	}
-	if !bytes.Equal(pkt.Data, pcmData) {
-		t.Errorf("packet data = %v, want %v", pkt.Data, pcmData)
+	if len(frame.Samples) != 2 || frame.Samples[0] != 0 || frame.Samples[1] != 0.5 {
+		t.Errorf("Samples = %v, want [0 0.5]", frame.Samples)
 	}
 }
 
 func TestDataBeforeFmt(t *testing.T) {
-	pcmData := []byte{10, 0, 20, 0}
+	pcmData := []byte{0, 0, 0, 0x40}
 	raw := buildWAV(
 		wavChunk{
 			id:   [4]byte{'d', 'a', 't', 'a'},
@@ -254,23 +260,23 @@ func TestDataBeforeFmt(t *testing.T) {
 	)
 
 	// Seekable reader succeeds
-	d, err := wav.NewDemuxer(bytes.NewReader(raw))
+	d, err := wav.NewDecoder(bytes.NewReader(raw))
 	if err != nil {
-		t.Fatalf("NewDemuxer(seekable) failed: %v", err)
+		t.Fatalf("NewDecoder(seekable) failed: %v", err)
 	}
-	pkt, err := d.NextPacket()
+	frame, err := d.NextFrame()
 	if err != nil {
-		t.Fatalf("NextPacket failed: %v", err)
+		t.Fatalf("NextFrame failed: %v", err)
 	}
-	if !bytes.Equal(pkt.Data, pcmData) {
-		t.Errorf("packet data = %v, want %v", pkt.Data, pcmData)
+	if len(frame.Samples) != 2 || frame.Samples[0] != 0 || frame.Samples[1] != 0.5 {
+		t.Errorf("Samples = %v, want [0 0.5]", frame.Samples)
 	}
 
 	// Non-seekable reader fails
-	if _, err := wav.NewDemuxer(readerOnly{
+	if _, err := wav.NewDecoder(readerOnly{
 		r: bytes.NewReader(raw),
 	}); err == nil {
-		t.Errorf("NewDemuxer(non-seekable, data before fmt) succeeded, want error")
+		t.Errorf("NewDecoder(non-seekable, data before fmt) succeeded, want error")
 	}
 }
 
@@ -366,8 +372,8 @@ func TestMalformedAndTruncated(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := wav.NewDemuxer(bytes.NewReader(tc.raw)); err == nil {
-				t.Errorf("NewDemuxer(%s) succeeded, want error", tc.name)
+			if _, err := wav.NewDecoder(bytes.NewReader(tc.raw)); err == nil {
+				t.Errorf("NewDecoder(%s) succeeded, want error", tc.name)
 			}
 		})
 	}
@@ -385,12 +391,12 @@ func TestMalformedAndTruncated(t *testing.T) {
 		)
 		// Chop off the last 10 bytes of the data payload.
 		truncated := raw[:len(raw)-10]
-		d, err := wav.NewDemuxer(bytes.NewReader(truncated))
+		d, err := wav.NewDecoder(bytes.NewReader(truncated))
 		if err != nil {
-			t.Fatalf("NewDemuxer failed: %v", err)
+			t.Fatalf("NewDecoder failed: %v", err)
 		}
-		if _, err := d.NextPacket(); !errors.Is(err, io.ErrUnexpectedEOF) {
-			t.Errorf("NextPacket err = %v, want io.ErrUnexpectedEOF", err)
+		if _, err := d.NextFrame(); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("NextFrame err = %v, want io.ErrUnexpectedEOF", err)
 		}
 	})
 }
@@ -432,29 +438,32 @@ func TestExtensibleValidBitsPerSample(t *testing.T) {
 				},
 				wavChunk{
 					id:   [4]byte{'d', 'a', 't', 'a'},
-					data: []byte{0, 0, 0},
+					data: []byte{0x00, 0x00, 0x40}, // +0.5
 				},
 			)
-			d, err := wav.NewDemuxer(bytes.NewReader(raw))
+			d, err := wav.NewDecoder(bytes.NewReader(raw))
 			if tc.wantErr {
 				if err == nil {
-					t.Errorf("NewDemuxer succeeded, want error")
+					t.Errorf("NewDecoder succeeded, want error")
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("NewDemuxer failed: %v", err)
+				t.Fatalf("NewDecoder failed: %v", err)
 			}
-			streams := d.Streams()
-			if len(streams) != 1 || streams[0].Codec != codec.PCM_S24LE {
-				t.Errorf("Streams = %+v, want single PCM_S24LE stream", streams)
+			frame, err := d.NextFrame()
+			if err != nil {
+				t.Fatalf("NextFrame failed: %v", err)
+			}
+			if len(frame.Samples) != 1 || math.Abs(float64(frame.Samples[0]-0.5)) > 1e-6 {
+				t.Errorf("Samples = %v, want [0.5]", frame.Samples)
 			}
 		})
 	}
 }
 
 func TestTrailingJunkAfterRIFF(t *testing.T) {
-	pcmData := []byte{1, 0, 2, 0}
+	pcmData := []byte{0, 0, 0, 0x40}
 	raw := buildWAV(
 		wavChunk{
 			id:   [4]byte{'f', 'm', 't', ' '},
@@ -467,18 +476,52 @@ func TestTrailingJunkAfterRIFF(t *testing.T) {
 	)
 	raw = append(raw, []byte("ID3\x03\x00\x00\x00\x00\x00\x00trailing")...)
 
-	d, err := wav.NewDemuxer(bytes.NewReader(raw))
+	d, err := wav.NewDecoder(bytes.NewReader(raw))
 	if err != nil {
-		t.Fatalf("NewDemuxer failed: %v", err)
+		t.Fatalf("NewDecoder failed: %v", err)
 	}
-	pkt, err := d.NextPacket()
+	frame, err := d.NextFrame()
 	if err != nil {
-		t.Fatalf("NextPacket failed: %v", err)
+		t.Fatalf("NextFrame failed: %v", err)
 	}
-	if !bytes.Equal(pkt.Data, pcmData) {
-		t.Errorf("packet data = %v, want %v", pkt.Data, pcmData)
+	if len(frame.Samples) != 2 || frame.Samples[0] != 0 || frame.Samples[1] != 0.5 {
+		t.Errorf("Samples = %v, want [0 0.5]", frame.Samples)
 	}
-	if _, err := d.NextPacket(); !errors.Is(err, io.EOF) {
-		t.Errorf("second NextPacket err = %v, want io.EOF", err)
+	if _, err := d.NextFrame(); !errors.Is(err, io.EOF) {
+		t.Errorf("second NextFrame err = %v, want io.EOF", err)
+	}
+}
+
+func TestNextFrameAllocs(t *testing.T) {
+	// 105 chunks of 1024 stereo 16-bit frames (1 warm-up + 100 measured runs).
+	const totalFrames = 1024 * 105
+	raw := buildWAV(
+		wavChunk{
+			id:   [4]byte{'f', 'm', 't', ' '},
+			data: buildFmtChunk(1, 2, 48000, 16),
+		},
+		wavChunk{
+			id:   [4]byte{'d', 'a', 't', 'a'},
+			data: make([]byte, totalFrames*4),
+		},
+	)
+
+	d, err := wav.NewDecoder(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("NewDecoder failed: %v", err)
+	}
+
+	// Warm up internal buffers.
+	if _, err := d.NextFrame(); err != nil {
+		t.Fatalf("warm-up NextFrame failed: %v", err)
+	}
+
+	allocs := testing.AllocsPerRun(100, func() {
+		if _, err := d.NextFrame(); err != nil {
+			t.Fatalf("NextFrame failed: %v", err)
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("AllocsPerRun = %v, want 0", allocs)
 	}
 }

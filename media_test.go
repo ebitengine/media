@@ -14,9 +14,18 @@ import (
 	"time"
 
 	"github.com/ebitengine/media"
-	"github.com/ebitengine/media/codec"
-	_ "github.com/ebitengine/media/codec/pcm"
-	_ "github.com/ebitengine/media/container/wav"
+	_ "github.com/ebitengine/media/wav"
+)
+
+type sampleEncoding int
+
+const (
+	encU8 sampleEncoding = iota
+	encS16LE
+	encS24LE
+	encS32LE
+	encF32LE
+	encF64LE
 )
 
 var (
@@ -97,22 +106,22 @@ func generateWaveform(numFrames, channels int) []float32 {
 	return out
 }
 
-func encodeSamples(samples []float32, id codec.ID) []byte {
-	switch id {
-	case codec.PCM_U8:
+func encodeSamples(samples []float32, enc sampleEncoding) []byte {
+	switch enc {
+	case encU8:
 		b := make([]byte, len(samples))
 		for i, s := range samples {
 			b[i] = byte(math.Round(float64(s)*128.0 + 128.0))
 		}
 		return b
-	case codec.PCM_S16LE:
+	case encS16LE:
 		b := make([]byte, len(samples)*2)
 		for i, s := range samples {
 			v := int16(math.Round(float64(s) * 32768.0))
 			binary.LittleEndian.PutUint16(b[i*2:], uint16(v))
 		}
 		return b
-	case codec.PCM_S24LE:
+	case encS24LE:
 		b := make([]byte, len(samples)*3)
 		for i, s := range samples {
 			v := int32(math.Round(float64(s) * 8388608.0))
@@ -121,35 +130,35 @@ func encodeSamples(samples []float32, id codec.ID) []byte {
 			b[i*3+2] = byte(v >> 16)
 		}
 		return b
-	case codec.PCM_S32LE:
+	case encS32LE:
 		b := make([]byte, len(samples)*4)
 		for i, s := range samples {
 			v := int32(math.Round(float64(s) * 2147483648.0))
 			binary.LittleEndian.PutUint32(b[i*4:], uint32(v))
 		}
 		return b
-	case codec.PCM_F32LE:
+	case encF32LE:
 		b := make([]byte, len(samples)*4)
 		for i, s := range samples {
 			binary.LittleEndian.PutUint32(b[i*4:], math.Float32bits(s))
 		}
 		return b
-	case codec.PCM_F64LE:
+	case encF64LE:
 		b := make([]byte, len(samples)*8)
 		for i, s := range samples {
 			binary.LittleEndian.PutUint64(b[i*8:], math.Float64bits(float64(s)))
 		}
 		return b
 	default:
-		panic("unsupported test codec")
+		panic("unsupported test encoding")
 	}
 }
 
-func TestWAVPCMIntegrationAllFormats(t *testing.T) {
+func TestWAVIntegrationAllFormats(t *testing.T) {
 	const (
 		sampleRate = 48000
 		channels   = 2
-		numFrames  = 2500 // spans multiple 1024-frame packets
+		numFrames  = 2500 // spans multiple 1024-frame chunks
 	)
 	wantSamples := generateWaveform(numFrames, channels)
 
@@ -158,49 +167,49 @@ func TestWAVPCMIntegrationAllFormats(t *testing.T) {
 		audioFormat   uint16
 		subFormat     *[16]byte
 		bitsPerSample uint16
-		wantCodec     codec.ID
+		encoding      sampleEncoding
 		eps           float64
 	}{
 		{
 			name:          "PCM_U8",
 			audioFormat:   1,
 			bitsPerSample: 8,
-			wantCodec:     codec.PCM_U8,
+			encoding:      encU8,
 			eps:           1.0 / 128.0,
 		},
 		{
 			name:          "PCM_S16LE",
 			audioFormat:   1,
 			bitsPerSample: 16,
-			wantCodec:     codec.PCM_S16LE,
+			encoding:      encS16LE,
 			eps:           1.0 / 32768.0,
 		},
 		{
 			name:          "PCM_S24LE",
 			audioFormat:   1,
 			bitsPerSample: 24,
-			wantCodec:     codec.PCM_S24LE,
+			encoding:      encS24LE,
 			eps:           1e-5,
 		},
 		{
 			name:          "PCM_S32LE",
 			audioFormat:   1,
 			bitsPerSample: 32,
-			wantCodec:     codec.PCM_S32LE,
+			encoding:      encS32LE,
 			eps:           1e-5,
 		},
 		{
 			name:          "PCM_F32LE",
 			audioFormat:   3,
 			bitsPerSample: 32,
-			wantCodec:     codec.PCM_F32LE,
+			encoding:      encF32LE,
 			eps:           1e-6,
 		},
 		{
 			name:          "PCM_F64LE",
 			audioFormat:   3,
 			bitsPerSample: 64,
-			wantCodec:     codec.PCM_F64LE,
+			encoding:      encF64LE,
 			eps:           1e-6,
 		},
 		{
@@ -208,7 +217,7 @@ func TestWAVPCMIntegrationAllFormats(t *testing.T) {
 			audioFormat:   0xFFFE,
 			subFormat:     &guidPCM,
 			bitsPerSample: 24,
-			wantCodec:     codec.PCM_S24LE,
+			encoding:      encS24LE,
 			eps:           1e-5,
 		},
 		{
@@ -216,7 +225,7 @@ func TestWAVPCMIntegrationAllFormats(t *testing.T) {
 			audioFormat:   0xFFFE,
 			subFormat:     &guidIEEEFloat,
 			bitsPerSample: 32,
-			wantCodec:     codec.PCM_F32LE,
+			encoding:      encF32LE,
 			eps:           1e-6,
 		},
 	}
@@ -229,66 +238,56 @@ func TestWAVPCMIntegrationAllFormats(t *testing.T) {
 				sampleRate,
 				channels,
 				tc.bitsPerSample,
-				encodeSamples(wantSamples, tc.wantCodec),
+				encodeSamples(wantSamples, tc.encoding),
 			)
 
-			demuxer, format, err := media.NewDemuxer(bytes.NewReader(raw))
+			dec, format, err := media.NewDecoder(bytes.NewReader(raw))
 			if err != nil {
-				t.Fatalf("NewDemuxer failed: %v", err)
+				t.Fatalf("NewDecoder failed: %v", err)
 			}
 			if format != "wav" {
 				t.Errorf("format = %q, want %q", format, "wav")
 			}
 
-			streams := demuxer.Streams()
+			streams := dec.Streams()
 			if len(streams) != 1 {
 				t.Fatalf("len(Streams) = %d, want 1", len(streams))
 			}
-			info := streams[0]
-			if info.Codec != tc.wantCodec {
-				t.Errorf("Codec = %q, want %q", info.Codec, tc.wantCodec)
-			}
-
-			dec, err := media.NewAudioDecoder(&info)
-			if err != nil {
-				t.Fatalf("NewAudioDecoder failed: %v", err)
+			if streams[0].Type != media.MediaTypeAudio || streams[0].SampleRate != sampleRate || streams[0].Channels != channels {
+				t.Errorf("unexpected stream info: %+v", streams[0])
 			}
 
 			var decoded []float32
-			var pktCount int
-			var prevEnd time.Duration
+			var frameCount int
+			var prevPTS time.Duration
 			for {
-				pkt, err := demuxer.NextPacket()
+				frame, err := dec.NextFrame()
 				if errors.Is(err, io.EOF) {
 					break
 				}
 				if err != nil {
-					t.Fatalf("NextPacket failed: %v", err)
+					t.Fatalf("NextFrame failed: %v", err)
 				}
-				if !pkt.IsKeyframe {
-					t.Errorf("packet %d IsKeyframe = false, want true", pktCount)
+				if frame.Type != media.MediaTypeAudio {
+					t.Errorf("frame %d Type = %v, want MediaTypeAudio", frameCount, frame.Type)
 				}
-				if pkt.PTS != pkt.DTS {
-					t.Errorf("packet %d PTS (%v) != DTS (%v)", pktCount, pkt.PTS, pkt.DTS)
+				if frame.StreamIndex != 0 {
+					t.Errorf("frame %d StreamIndex = %d, want 0", frameCount, frame.StreamIndex)
 				}
-				if pktCount > 0 && pkt.PTS < prevEnd {
-					t.Errorf("packet %d PTS (%v) went backwards from %v", pktCount, pkt.PTS, prevEnd)
+				if frame.SampleRate != sampleRate || frame.Channels != channels {
+					t.Errorf("frame %d audio params = (%d, %d), want (%d, %d)", frameCount, frame.SampleRate, frame.Channels, sampleRate, channels)
 				}
-				prevEnd = pkt.PTS + pkt.Duration
-				pktCount++
+				if frameCount > 0 && frame.PTS <= prevPTS {
+					t.Errorf("frame %d PTS (%v) did not advance past %v", frameCount, frame.PTS, prevPTS)
+				}
+				prevPTS = frame.PTS
+				frameCount++
 
-				frame, err := dec.Decode(pkt)
-				if err != nil {
-					t.Fatalf("Decode failed: %v", err)
-				}
-				if frame.PTS != pkt.PTS {
-					t.Errorf("frame PTS = %v, want %v", frame.PTS, pkt.PTS)
-				}
 				decoded = append(decoded, frame.Samples...)
 			}
 
-			if pktCount != 3 {
-				t.Errorf("packet count = %d, want 3 (1024 + 1024 + 452)", pktCount)
+			if frameCount != 3 {
+				t.Errorf("frame count = %d, want 3 (1024 + 1024 + 452)", frameCount)
 			}
 			if len(decoded) != len(wantSamples) {
 				t.Fatalf("decoded sample count = %d, want %d", len(decoded), len(wantSamples))
@@ -302,14 +301,14 @@ func TestWAVPCMIntegrationAllFormats(t *testing.T) {
 	}
 }
 
-func TestNewDemuxerPreservesSeekabilityAndNonSeekable(t *testing.T) {
+func TestNewDecoderPreservesSeekabilityAndNonSeekable(t *testing.T) {
 	const (
 		sampleRate = 1000
 		channels   = 1
 		numFrames  = 1000
 	)
 	samples := generateWaveform(numFrames, channels)
-	raw := buildTestWAV(3, nil, sampleRate, channels, 32, encodeSamples(samples, codec.PCM_F32LE))
+	raw := buildTestWAV(3, nil, sampleRate, channels, 32, encodeSamples(samples, encF32LE))
 
 	t.Run("ReadSeeker at non-zero initial offset", func(t *testing.T) {
 		prefixed := append([]byte("PREFIX1234"), raw...)
@@ -318,28 +317,20 @@ func TestNewDemuxerPreservesSeekabilityAndNonSeekable(t *testing.T) {
 			t.Fatalf("initial Seek failed: %v", err)
 		}
 
-		d, format, err := media.NewDemuxer(rs)
+		dec, format, err := media.NewDecoder(rs)
 		if err != nil {
-			t.Fatalf("NewDemuxer failed: %v", err)
+			t.Fatalf("NewDecoder failed: %v", err)
 		}
 		if format != "wav" {
 			t.Errorf("format = %q, want %q", format, "wav")
 		}
-		dec, err := media.NewAudioDecoder(&d.Streams()[0])
-		if err != nil {
-			t.Fatalf("NewAudioDecoder failed: %v", err)
-		}
 
-		if err := d.Seek(0, 250*time.Millisecond); err != nil {
+		if err := dec.Seek(250 * time.Millisecond); err != nil {
 			t.Fatalf("Seek failed: %v", err)
 		}
-		pkt, err := d.NextPacket()
+		frame, err := dec.NextFrame()
 		if err != nil {
-			t.Fatalf("NextPacket failed: %v", err)
-		}
-		frame, err := dec.Decode(pkt)
-		if err != nil {
-			t.Fatalf("Decode failed: %v", err)
+			t.Fatalf("NextFrame failed: %v", err)
 		}
 		if frame.PTS != 250*time.Millisecond {
 			t.Errorf("PTS = %v, want 250ms", frame.PTS)
@@ -350,47 +341,34 @@ func TestNewDemuxerPreservesSeekabilityAndNonSeekable(t *testing.T) {
 	})
 
 	t.Run("pure io.Reader", func(t *testing.T) {
-		d, format, err := media.NewDemuxer(readerOnly{
+		dec, format, err := media.NewDecoder(readerOnly{
 			r: bytes.NewReader(raw),
 		})
 		if err != nil {
-			t.Fatalf("NewDemuxer failed: %v", err)
+			t.Fatalf("NewDecoder failed: %v", err)
 		}
 		if format != "wav" {
 			t.Errorf("format = %q, want %q", format, "wav")
 		}
-		if err := d.Seek(0, 0); !errors.Is(err, media.ErrSeekNotSupported) {
+		if err := dec.Seek(0); !errors.Is(err, media.ErrSeekNotSupported) {
 			t.Errorf("Seek err = %v, want media.ErrSeekNotSupported", err)
 		}
-		pkt, err := d.NextPacket()
+		frame, err := dec.NextFrame()
 		if err != nil {
-			t.Fatalf("NextPacket failed: %v", err)
+			t.Fatalf("NextFrame failed: %v", err)
 		}
-		if len(pkt.Data) == 0 {
-			t.Errorf("expected non-empty packet data")
+		if len(frame.Samples) == 0 {
+			t.Errorf("expected non-empty samples")
 		}
 	})
 }
 
 func TestRegistryErrorsAndConcurrency(t *testing.T) {
-	if _, _, err := media.NewDemuxer(bytes.NewReader([]byte("not a valid container"))); !errors.Is(err, media.ErrFormat) {
-		t.Errorf("NewDemuxer(invalid) err = %v, want media.ErrFormat", err)
+	if _, _, err := media.NewDecoder(nil); err == nil {
+		t.Errorf("NewDecoder(nil) succeeded, want error")
 	}
-	if _, err := media.NewAudioDecoder(nil); err == nil {
-		t.Errorf("NewAudioDecoder(nil) succeeded, want error")
-	}
-	if _, err := media.NewVideoDecoder(nil); err == nil {
-		t.Errorf("NewVideoDecoder(nil) succeeded, want error")
-	}
-	if _, err := media.NewAudioDecoder(&media.StreamInfo{
-		Codec: codec.ID("no_such_audio_codec"),
-	}); !errors.Is(err, media.ErrCodec) {
-		t.Errorf("NewAudioDecoder(unregistered) err = %v, want media.ErrCodec", err)
-	}
-	if _, err := media.NewVideoDecoder(&media.StreamInfo{
-		Codec: codec.ID("no_such_video_codec"),
-	}); !errors.Is(err, media.ErrCodec) {
-		t.Errorf("NewVideoDecoder(unregistered) err = %v, want media.ErrCodec", err)
+	if _, _, err := media.NewDecoder(bytes.NewReader([]byte("not a valid container"))); !errors.Is(err, media.ErrFormat) {
+		t.Errorf("NewDecoder(invalid) err = %v, want media.ErrFormat", err)
 	}
 
 	// Concurrent registry lookups to exercise RWMutex under -race.
@@ -398,15 +376,7 @@ func TestRegistryErrorsAndConcurrency(t *testing.T) {
 	for range 4 {
 		wg.Go(func() {
 			for range 20 {
-				_, _, _ = media.NewDemuxer(bytes.NewReader([]byte("xxxx")))
-				_, _ = media.NewAudioDecoder(&media.StreamInfo{
-					Codec:      codec.PCM_S16LE,
-					SampleRate: 44100,
-					Channels:   2,
-				})
-				_, _ = media.NewVideoDecoder(&media.StreamInfo{
-					Codec: codec.ID("missing"),
-				})
+				_, _, _ = media.NewDecoder(bytes.NewReader([]byte("xxxx")))
 			}
 		})
 	}

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/ebitengine/media"
-	"github.com/ebitengine/media/codec"
+	"github.com/ebitengine/media/internal/pcm"
 	"github.com/ebitengine/media/internal/riff"
 )
 
@@ -38,12 +38,13 @@ var (
 )
 
 func init() {
-	media.RegisterFormat("wav", "RIFF????WAVE", NewDemuxer)
+	media.RegisterFormat("wav", "RIFF????WAVE", NewDecoder)
 }
 
-type demuxer struct {
+type decoder struct {
 	r           io.Reader
 	rs          io.ReadSeeker
+	pcm         *pcm.Decoder
 	stream      media.StreamInfo
 	blockAlign  int
 	dataOffset  int64
@@ -54,8 +55,8 @@ type demuxer struct {
 	buf         []byte
 }
 
-// NewDemuxer returns a media.Demuxer for a WAV stream.
-func NewDemuxer(r io.Reader) (media.Demuxer, error) {
+// NewDecoder returns a media.Decoder for a WAV stream.
+func NewDecoder(r io.Reader) (media.Decoder, error) {
 	if r == nil {
 		return nil, errors.New("wav: nil reader")
 	}
@@ -81,7 +82,7 @@ func NewDemuxer(r io.Reader) (media.Demuxer, error) {
 	var (
 		hasFmt     bool
 		hasData    bool
-		codecID    codec.ID
+		pcmFormat  pcm.Format
 		channels   int
 		sampleRate int
 		blockAlign int
@@ -110,7 +111,7 @@ func NewDemuxer(r io.Reader) (media.Demuxer, error) {
 				}
 				return nil, err
 			}
-			codecID, channels, sampleRate, blockAlign, err = parseFmtChunk(fmtBuf)
+			pcmFormat, channels, sampleRate, blockAlign, err = parseFmtChunk(fmtBuf)
 			if err != nil {
 				return nil, err
 			}
@@ -143,19 +144,24 @@ func NewDemuxer(r io.Reader) (media.Demuxer, error) {
 		}
 	}
 
+	pcmDec, err := pcm.NewDecoder(pcmFormat, channels)
+	if err != nil {
+		return nil, err
+	}
+
 	totalFrames := dataSize / int64(blockAlign)
 	stream := media.StreamInfo{
 		Index:      0,
 		Type:       media.MediaTypeAudio,
-		Codec:      codecID,
 		Duration:   framesToDuration(totalFrames, sampleRate),
 		SampleRate: sampleRate,
 		Channels:   channels,
 	}
 
-	return &demuxer{
+	return &decoder{
 		r:           r,
 		rs:          rs,
+		pcm:         pcmDec,
 		stream:      stream,
 		blockAlign:  blockAlign,
 		dataOffset:  dataOffset,
@@ -165,7 +171,7 @@ func NewDemuxer(r io.Reader) (media.Demuxer, error) {
 	}, nil
 }
 
-func parseFmtChunk(b []byte) (codec.ID, int, int, int, error) {
+func parseFmtChunk(b []byte) (pcm.Format, int, int, int, error) {
 	audioFormat := binary.LittleEndian.Uint16(b[0:2])
 	channels := int(binary.LittleEndian.Uint16(b[2:4]))
 	rawSampleRate := binary.LittleEndian.Uint32(b[4:8])
@@ -173,83 +179,83 @@ func parseFmtChunk(b []byte) (codec.ID, int, int, int, error) {
 	bitsPerSample := int(binary.LittleEndian.Uint16(b[14:16]))
 
 	if channels <= 0 || channels > maxChannels {
-		return "", 0, 0, 0, fmt.Errorf("wav: invalid channel count %d", channels)
+		return pcm.FormatUnknown, 0, 0, 0, fmt.Errorf("wav: invalid channel count %d", channels)
 	}
 	if rawSampleRate == 0 || rawSampleRate > maxSampleRate {
-		return "", 0, 0, 0, fmt.Errorf("wav: invalid sample rate %d", rawSampleRate)
+		return pcm.FormatUnknown, 0, 0, 0, fmt.Errorf("wav: invalid sample rate %d", rawSampleRate)
 	}
 	sampleRate := int(rawSampleRate)
 	if blockAlign <= 0 {
-		return "", 0, 0, 0, fmt.Errorf("wav: invalid block align %d", blockAlign)
+		return pcm.FormatUnknown, 0, 0, 0, fmt.Errorf("wav: invalid block align %d", blockAlign)
 	}
 
-	var codecID codec.ID
+	var format pcm.Format
 	var err error
 	switch audioFormat {
 	case formatPCM:
-		codecID, err = pcmCodecID(bitsPerSample)
+		format, err = pcmFormatFromBits(bitsPerSample)
 	case formatIEEEFloat:
-		codecID, err = floatCodecID(bitsPerSample)
+		format, err = floatFormatFromBits(bitsPerSample)
 	case formatExtensible:
 		if len(b) < 40 {
-			return "", 0, 0, 0, fmt.Errorf("wav: extensible fmt chunk too small: %d", len(b))
+			return pcm.FormatUnknown, 0, 0, 0, fmt.Errorf("wav: extensible fmt chunk too small: %d", len(b))
 		}
 		cbSize := binary.LittleEndian.Uint16(b[16:18])
 		if cbSize < 22 {
-			return "", 0, 0, 0, fmt.Errorf("wav: invalid extensible cbSize %d", cbSize)
+			return pcm.FormatUnknown, 0, 0, 0, fmt.Errorf("wav: invalid extensible cbSize %d", cbSize)
 		}
 		validBits := int(binary.LittleEndian.Uint16(b[18:20]))
 		if validBits > bitsPerSample {
-			return "", 0, 0, 0, fmt.Errorf("wav: valid bits per sample %d exceeds bits per sample %d", validBits, bitsPerSample)
+			return pcm.FormatUnknown, 0, 0, 0, fmt.Errorf("wav: valid bits per sample %d exceeds bits per sample %d", validBits, bitsPerSample)
 		}
 		var subFormat [16]byte
 		copy(subFormat[:], b[24:40])
 		switch subFormat {
 		case subformatPCM:
-			codecID, err = pcmCodecID(bitsPerSample)
+			format, err = pcmFormatFromBits(bitsPerSample)
 		case subformatIEEEFloat:
-			codecID, err = floatCodecID(bitsPerSample)
+			format, err = floatFormatFromBits(bitsPerSample)
 		default:
-			return "", 0, 0, 0, fmt.Errorf("wav: unsupported extensible subformat %x", subFormat)
+			return pcm.FormatUnknown, 0, 0, 0, fmt.Errorf("wav: unsupported extensible subformat %x", subFormat)
 		}
 	default:
-		return "", 0, 0, 0, fmt.Errorf("wav: unsupported audio format %d", audioFormat)
+		return pcm.FormatUnknown, 0, 0, 0, fmt.Errorf("wav: unsupported audio format %d", audioFormat)
 	}
 	if err != nil {
-		return "", 0, 0, 0, err
+		return pcm.FormatUnknown, 0, 0, 0, err
 	}
 
 	expectedBlockAlign := channels * (bitsPerSample / 8)
 	if blockAlign != expectedBlockAlign {
-		return "", 0, 0, 0, fmt.Errorf("wav: block align %d does not match %d channels * %d bytes", blockAlign, channels, bitsPerSample/8)
+		return pcm.FormatUnknown, 0, 0, 0, fmt.Errorf("wav: block align %d does not match %d channels * %d bytes", blockAlign, channels, bitsPerSample/8)
 	}
 
-	return codecID, channels, sampleRate, blockAlign, nil
+	return format, channels, sampleRate, blockAlign, nil
 }
 
-func pcmCodecID(bitsPerSample int) (codec.ID, error) {
+func pcmFormatFromBits(bitsPerSample int) (pcm.Format, error) {
 	switch bitsPerSample {
 	case 8:
-		return codec.PCM_U8, nil
+		return pcm.FormatU8, nil
 	case 16:
-		return codec.PCM_S16LE, nil
+		return pcm.FormatS16LE, nil
 	case 24:
-		return codec.PCM_S24LE, nil
+		return pcm.FormatS24LE, nil
 	case 32:
-		return codec.PCM_S32LE, nil
+		return pcm.FormatS32LE, nil
 	default:
-		return "", fmt.Errorf("wav: unsupported PCM bit depth %d", bitsPerSample)
+		return pcm.FormatUnknown, fmt.Errorf("wav: unsupported PCM bit depth %d", bitsPerSample)
 	}
 }
 
-func floatCodecID(bitsPerSample int) (codec.ID, error) {
+func floatFormatFromBits(bitsPerSample int) (pcm.Format, error) {
 	switch bitsPerSample {
 	case 32:
-		return codec.PCM_F32LE, nil
+		return pcm.FormatF32LE, nil
 	case 64:
-		return codec.PCM_F64LE, nil
+		return pcm.FormatF64LE, nil
 	default:
-		return "", fmt.Errorf("wav: unsupported IEEE float bit depth %d", bitsPerSample)
+		return pcm.FormatUnknown, fmt.Errorf("wav: unsupported IEEE float bit depth %d", bitsPerSample)
 	}
 }
 
@@ -267,18 +273,14 @@ func durationToFrames(ts time.Duration, sampleRate int) int64 {
 	return sec*sr + rem*sr/int64(time.Second)
 }
 
-func (d *demuxer) Streams() []media.StreamInfo {
-	s := d.stream
-	if s.ExtraData != nil {
-		s.ExtraData = append([]byte(nil), s.ExtraData...)
-	}
-	return []media.StreamInfo{s}
+func (d *decoder) Streams() []media.StreamInfo {
+	return []media.StreamInfo{d.stream}
 }
 
-func (d *demuxer) NextPacket() (media.Packet, error) {
+func (d *decoder) NextFrame() (media.Frame, error) {
 	remFrames := (d.dataSize - d.pos) / int64(d.blockAlign)
 	if remFrames <= 0 {
-		return media.Packet{}, io.EOF
+		return media.Frame{}, io.EOF
 	}
 
 	frames := min(remFrames, packetFrames)
@@ -286,30 +288,31 @@ func (d *demuxer) NextPacket() (media.Packet, error) {
 	n, err := io.ReadFull(d.r, d.buf[:byteCount])
 	if err != nil {
 		if errors.Is(err, io.EOF) {
-			return media.Packet{}, io.ErrUnexpectedEOF
+			return media.Frame{}, io.ErrUnexpectedEOF
 		}
-		return media.Packet{}, err
+		return media.Frame{}, err
+	}
+
+	samples, err := d.pcm.Decode(d.buf[:byteCount])
+	if err != nil {
+		return media.Frame{}, err
 	}
 
 	pts := framesToDuration(d.framePos, d.stream.SampleRate)
-	dur := framesToDuration(frames, d.stream.SampleRate)
 	d.pos += int64(n)
 	d.framePos += frames
 
-	return media.Packet{
+	return media.Frame{
 		StreamIndex: 0,
-		Data:        d.buf[:byteCount],
+		Type:        media.MediaTypeAudio,
 		PTS:         pts,
-		DTS:         pts,
-		Duration:    dur,
-		IsKeyframe:  true,
+		Samples:     samples,
+		SampleRate:  d.stream.SampleRate,
+		Channels:    d.stream.Channels,
 	}, nil
 }
 
-func (d *demuxer) Seek(streamIndex int, ts time.Duration) error {
-	if streamIndex != 0 {
-		return fmt.Errorf("wav: invalid stream index %d", streamIndex)
-	}
+func (d *decoder) Seek(ts time.Duration) error {
 	if d.rs == nil {
 		return media.ErrSeekNotSupported
 	}

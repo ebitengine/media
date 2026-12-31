@@ -10,20 +10,16 @@ import (
 	"io"
 	"sync"
 	"time"
-
-	"github.com/ebitengine/media/codec"
 )
 
 var (
-	// ErrFormat indicates that input did not match any registered container format.
-	ErrFormat = errors.New("media: unknown container format")
-	// ErrCodec indicates that a stream's codec has no registered decoder.
-	ErrCodec = errors.New("media: unknown codec")
-	// ErrSeekNotSupported indicates that a demuxer cannot seek its underlying input.
+	// ErrFormat indicates that input did not match any registered format.
+	ErrFormat = errors.New("media: unknown format")
+	// ErrSeekNotSupported indicates that a decoder cannot seek its underlying input.
 	ErrSeekNotSupported = errors.New("media: seek not supported")
 )
 
-// MediaType classifies a media stream.
+// MediaType classifies a media stream or frame.
 type MediaType int
 
 const (
@@ -38,8 +34,6 @@ type StreamInfo struct {
 	Index int
 	// Type is the media kind of the stream (audio or video).
 	Type MediaType
-	// Codec identifies the encoding of the stream.
-	Codec codec.ID
 	// Duration is the total duration of the stream, or 0 if unknown.
 	Duration time.Duration
 	// SampleRate is the audio sampling rate in Hz, or 0 for non-audio streams.
@@ -50,85 +44,51 @@ type StreamInfo struct {
 	Width int
 	// Height is the video frame height in pixels, or 0 for non-video streams.
 	Height int
-	// ExtraData holds codec-specific initialization data from the container, if any.
-	ExtraData []byte
 }
 
-// Packet holds an encoded chunk of media data from a demuxer.
-type Packet struct {
-	// StreamIndex identifies the stream this packet belongs to.
+// Frame holds a decoded audio or video frame.
+type Frame struct {
+	// StreamIndex identifies the stream this frame belongs to.
 	StreamIndex int
-	// Data holds the raw encoded payload. It is valid only until the next NextPacket or Seek call.
-	Data []byte
-	// PTS is the presentation timestamp of the packet.
-	PTS time.Duration
-	// DTS is the decoding timestamp of the packet.
-	DTS time.Duration
-	// Duration is the playback duration of the packet, or 0 if unknown.
-	Duration time.Duration
-	// IsKeyframe reports whether decoding can begin at this packet without prior packets.
-	IsKeyframe bool
-}
-
-// AudioFrame holds decoded, interleaved PCM samples.
-type AudioFrame struct {
-	// Samples holds interleaved samples converted to float32 and normalized to [-1.0, 1.0],
-	// regardless of the codec's native sample format.
-	// It is valid only until the next Decode or Reset call.
-	Samples []float32
-	// SampleRate is the audio sampling rate in Hz.
-	SampleRate int
-	// Channels is the number of interleaved audio channels.
-	Channels int
-	// PTS is the presentation timestamp of the first sample frame.
-	PTS time.Duration
-}
-
-// VideoFrame holds a decoded video image and its presentation timestamp.
-type VideoFrame struct {
-	// Image is the decoded video frame image. The concrete image.Image type depends on the codec.
-	Image image.Image
+	// Type is the media kind of the frame (audio or video).
+	Type MediaType
 	// PTS is the presentation timestamp of the frame.
 	PTS time.Duration
+
+	// Samples holds interleaved audio samples converted to float32 and normalized to [-1.0, 1.0].
+	// It is valid only until the next NextFrame or Seek call.
+	Samples []float32
+	// SampleRate is the audio sampling rate in Hz, or 0 for non-audio frames.
+	SampleRate int
+	// Channels is the number of interleaved audio channels, or 0 for non-audio frames.
+	Channels int
+
+	// Image is the decoded video frame image, or nil for non-video frames.
+	// Its pixel data is valid only until the next NextFrame or Seek call.
+	Image image.Image
 }
 
-// Demuxer reads elementary stream packets from a media container.
-type Demuxer interface {
+// Decoder decodes media streams into audio and video frames.
+type Decoder interface {
 	Streams() []StreamInfo
-	NextPacket() (Packet, error)
-	Seek(streamIndex int, ts time.Duration) error
-}
-
-// AudioDecoder decodes audio packets into PCM audio frames.
-type AudioDecoder interface {
-	Decode(pkt Packet) (AudioFrame, error)
-	Reset()
-}
-
-// VideoDecoder decodes video packets into video frames.
-type VideoDecoder interface {
-	Decode(pkt Packet) (VideoFrame, error)
-	Reset()
+	NextFrame() (Frame, error)
+	Seek(ts time.Duration) error
 }
 
 type formatEntry struct {
 	name  string
 	magic string
-	open  func(io.Reader) (Demuxer, error)
+	open  func(io.Reader) (Decoder, error)
 }
 
 var (
-	formatsMu       sync.RWMutex
-	formats         []formatEntry
-	audioDecodersMu sync.RWMutex
-	audioDecoders   = map[codec.ID]func(*StreamInfo) (AudioDecoder, error){}
-	videoDecodersMu sync.RWMutex
-	videoDecoders   = map[codec.ID]func(*StreamInfo) (VideoDecoder, error){}
+	formatsMu sync.RWMutex
+	formats   []formatEntry
 )
 
-// RegisterFormat registers a container format for use by NewDemuxer.
+// RegisterFormat registers a media format for use by NewDecoder.
 // A '?' byte in magic matches any single byte.
-func RegisterFormat(name, magic string, open func(io.Reader) (Demuxer, error)) {
+func RegisterFormat(name, magic string, open func(io.Reader) (Decoder, error)) {
 	formatsMu.Lock()
 	defer formatsMu.Unlock()
 	formats = append(formats, formatEntry{
@@ -136,20 +96,6 @@ func RegisterFormat(name, magic string, open func(io.Reader) (Demuxer, error)) {
 		magic: magic,
 		open:  open,
 	})
-}
-
-// RegisterAudioDecoder registers an audio decoder factory for id.
-func RegisterAudioDecoder(id codec.ID, fn func(*StreamInfo) (AudioDecoder, error)) {
-	audioDecodersMu.Lock()
-	defer audioDecodersMu.Unlock()
-	audioDecoders[id] = fn
-}
-
-// RegisterVideoDecoder registers a video decoder factory for id.
-func RegisterVideoDecoder(id codec.ID, fn func(*StreamInfo) (VideoDecoder, error)) {
-	videoDecodersMu.Lock()
-	defer videoDecodersMu.Unlock()
-	videoDecoders[id] = fn
 }
 
 func snapshotFormats() ([]formatEntry, int) {
@@ -167,20 +113,6 @@ func snapshotFormats() ([]formatEntry, int) {
 		}
 	}
 	return out, maxMagic
-}
-
-func lookupAudioDecoder(id codec.ID) (func(*StreamInfo) (AudioDecoder, error), bool) {
-	audioDecodersMu.RLock()
-	defer audioDecodersMu.RUnlock()
-	fn, ok := audioDecoders[id]
-	return fn, ok
-}
-
-func lookupVideoDecoder(id codec.ID) (func(*StreamInfo) (VideoDecoder, error), bool) {
-	videoDecodersMu.RLock()
-	defer videoDecodersMu.RUnlock()
-	fn, ok := videoDecoders[id]
-	return fn, ok
 }
 
 func matchMagic(magic string, b []byte) bool {
@@ -215,9 +147,9 @@ func readPeek(r io.Reader, buf []byte) (int, error) {
 	return n, err
 }
 
-// NewDemuxer sniffs r to identify a registered container format and returns a Demuxer and format name.
-// If r implements io.ReadSeeker, seekability is preserved for the returned Demuxer.
-func NewDemuxer(r io.Reader) (Demuxer, string, error) {
+// NewDecoder sniffs r to identify a registered format and returns a Decoder and format name.
+// If r implements io.ReadSeeker, seekability is preserved for the returned Decoder.
+func NewDecoder(r io.Reader) (Decoder, string, error) {
 	if r == nil {
 		return nil, "", errors.New("media: nil reader")
 	}
@@ -264,28 +196,4 @@ func NewDemuxer(r io.Reader) (Demuxer, string, error) {
 		return nil, "", err
 	}
 	return d, entry.name, nil
-}
-
-// NewAudioDecoder creates an AudioDecoder for the codec specified by info.
-func NewAudioDecoder(info *StreamInfo) (AudioDecoder, error) {
-	if info == nil {
-		return nil, errors.New("media: nil stream info")
-	}
-	fn, ok := lookupAudioDecoder(info.Codec)
-	if !ok {
-		return nil, ErrCodec
-	}
-	return fn(info)
-}
-
-// NewVideoDecoder creates a VideoDecoder for the codec specified by info.
-func NewVideoDecoder(info *StreamInfo) (VideoDecoder, error) {
-	if info == nil {
-		return nil, errors.New("media: nil stream info")
-	}
-	fn, ok := lookupVideoDecoder(info.Codec)
-	if !ok {
-		return nil, ErrCodec
-	}
-	return fn(info)
 }
