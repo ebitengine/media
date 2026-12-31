@@ -20,7 +20,13 @@ import (
 
 func decodeWithFFmpeg(t *testing.T, ffmpegPath, inputPath string) []float32 {
 	t.Helper()
-	cmd := exec.Command(ffmpegPath, "-v", "error", "-i", inputPath, "-f", "f32le", "-acodec", "pcm_f32le", "pipe:1")
+	args := []string{"-v", "error"}
+	if filepath.Ext(inputPath) == ".opus" {
+		// Use the reference libopus decoder so SILK resampling delay matches RFC 6716.
+		args = append(args, "-c:a", "libopus")
+	}
+	args = append(args, "-i", inputPath, "-f", "f32le", "-acodec", "pcm_f32le", "pipe:1")
+	cmd := exec.Command(ffmpegPath, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -51,14 +57,23 @@ func TestFFmpegDiff(t *testing.T) {
 		t.Skip("ffmpeg not found in PATH")
 	}
 
-	matches, err := filepath.Glob(filepath.Join("testdata", "*.ogg"))
+	oggMatches, err := filepath.Glob(filepath.Join("testdata", "*.ogg"))
 	if err != nil {
-		t.Fatalf("Glob failed: %v", err)
+		t.Fatalf("Glob(*.ogg) failed: %v", err)
 	}
-	if len(matches) == 0 {
+	if len(oggMatches) == 0 {
 		t.Fatalf("no .ogg fixtures found in testdata")
 	}
 
+	opusMatches, err := filepath.Glob(filepath.Join("testdata", "*.opus"))
+	if err != nil {
+		t.Fatalf("Glob(*.opus) failed: %v", err)
+	}
+	if len(opusMatches) == 0 {
+		t.Fatalf("no .opus fixtures found in testdata")
+	}
+
+	matches := append(oggMatches, opusMatches...)
 	for _, path := range matches {
 		t.Run(filepath.Base(path), func(t *testing.T) {
 			want := decodeWithFFmpeg(t, ffmpegPath, path)
@@ -99,11 +114,19 @@ func TestFFmpegDiff(t *testing.T) {
 				sumSq += diff * diff
 			}
 			rmse := math.Sqrt(sumSq / float64(len(want)))
-			if rmse >= 1e-4 {
-				t.Errorf("RMSE = %g, want < 1e-4", rmse)
+			t.Logf("RMSE = %g, maxErr = %g", rmse, maxErr)
+
+			maxRMSE := 1e-4
+			maxSampleErr := 1e-4
+			if filepath.Ext(path) == ".opus" {
+				maxRMSE = 2e-3
+				maxSampleErr = 2e-2
 			}
-			if maxErr >= 1e-4 {
-				t.Errorf("maxErr = %g, want < 1e-4", maxErr)
+			if rmse >= maxRMSE {
+				t.Errorf("RMSE = %g, want < %g", rmse, maxRMSE)
+			}
+			if maxErr >= maxSampleErr {
+				t.Errorf("maxErr = %g, want < %g", maxErr, maxSampleErr)
 			}
 		})
 	}

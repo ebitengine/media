@@ -11,22 +11,32 @@ import (
 
 	"github.com/ebitengine/media"
 	internalogg "github.com/ebitengine/media/internal/ogg"
+	"github.com/ebitengine/media/internal/opus"
 	"github.com/ebitengine/media/internal/vorbis"
 )
+
+const opusPreRoll = 3840 // 80 ms at 48 kHz (RFC 7845 Section 4.6)
 
 func init() {
 	media.RegisterFormat("ogg", "OggS", NewDecoder)
 }
 
+type codecDecoder interface {
+	Decode(pkt []byte) ([]float32, error)
+	Reset()
+}
+
 type decoder struct {
 	oggReader       *internalogg.Reader
-	vorbisDec       *vorbis.Decoder
+	codec           codecDecoder
 	stream          media.StreamInfo
 	serial          uint32
 	seekable        bool
 	dataStartOffset int64
 	totalGranules   int64
-	samplePos       int64
+	preSkip         int64
+	preRoll         int64
+	rawPos          int64
 	pendingTrim     int64
 	eof             bool
 }
@@ -57,6 +67,8 @@ func NewDecoder(r io.Reader) (media.Decoder, error) {
 	switch {
 	case isVorbisIDHeader(bosPkt.Data):
 		return newVorbisDecoder(oggReader, bosPkt, seekable)
+	case isOpusIDHeader(bosPkt.Data):
+		return newOpusDecoder(oggReader, bosPkt, seekable)
 	default:
 		return nil, errors.New("ogg: unsupported codec in beginning-of-stream packet")
 	}
@@ -64,6 +76,10 @@ func NewDecoder(r io.Reader) (media.Decoder, error) {
 
 func isVorbisIDHeader(pkt []byte) bool {
 	return len(pkt) >= 7 && pkt[0] == 1 && string(pkt[1:7]) == "vorbis"
+}
+
+func isOpusIDHeader(pkt []byte) bool {
+	return len(pkt) >= 8 && string(pkt[:8]) == "OpusHead"
 }
 
 func newVorbisDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, seekable bool) (*decoder, error) {
@@ -113,7 +129,7 @@ func newVorbisDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, 
 
 	return &decoder{
 		oggReader: oggReader,
-		vorbisDec: vorbisDec,
+		codec:     vorbisDec,
 		stream: media.StreamInfo{
 			Index:      0,
 			Type:       media.MediaTypeAudio,
@@ -126,6 +142,70 @@ func newVorbisDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, 
 		dataStartOffset: dataStartOffset,
 		totalGranules:   totalGranules,
 		eof:             setupPkt.EOS,
+	}, nil
+}
+
+func newOpusDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, seekable bool) (*decoder, error) {
+	if bosPkt.EOS {
+		return nil, errors.New("ogg: unexpected end of stream in opus identification header")
+	}
+
+	head, err := opus.ParseHead(bosPkt.Data)
+	if err != nil {
+		return nil, err
+	}
+
+	serial := bosPkt.Serial
+	tagsPkt, err := nextPacketForSerial(oggReader, serial)
+	if err != nil {
+		return nil, fmt.Errorf("ogg: reading opus tags header: %w", err)
+	}
+	if err := opus.ValidateTags(tagsPkt.Data); err != nil {
+		return nil, err
+	}
+
+	opusDec, err := opus.NewDecoderFromHead(head)
+	if err != nil {
+		return nil, err
+	}
+
+	// Per RFC 7845 Section 3, OpusTags ends on a page boundary,
+	// so audio packets begin at the current page offset.
+	dataStartOffset := oggReader.Offset()
+
+	preSkip := int64(head.PreSkip)
+	totalGranules := int64(-1)
+	var duration time.Duration
+	if seekable {
+		lastGranule, err := oggReader.LastGranulePosition(serial)
+		if err != nil {
+			return nil, err
+		}
+		if lastGranule >= 0 {
+			totalGranules = lastGranule
+			totalPlayable := max(int64(0), lastGranule-preSkip)
+			duration = samplesToDuration(totalPlayable, opusDec.SampleRate())
+		}
+	}
+
+	return &decoder{
+		oggReader: oggReader,
+		codec:     opusDec,
+		stream: media.StreamInfo{
+			Index:      0,
+			Type:       media.MediaTypeAudio,
+			Duration:   duration,
+			SampleRate: opusDec.SampleRate(),
+			Channels:   opusDec.Channels(),
+		},
+		serial:          serial,
+		seekable:        seekable,
+		dataStartOffset: dataStartOffset,
+		totalGranules:   totalGranules,
+		preSkip:         preSkip,
+		preRoll:         opusPreRoll,
+		pendingTrim:     preSkip,
+		eof:             tagsPkt.EOS,
 	}, nil
 }
 
@@ -181,7 +261,7 @@ func (d *decoder) NextFrame() (media.Frame, error) {
 			continue
 		}
 
-		samples, err := d.vorbisDec.Decode(pkt.Data)
+		samples, err := d.codec.Decode(pkt.Data)
 		if err != nil {
 			return media.Frame{}, err
 		}
@@ -197,22 +277,22 @@ func (d *decoder) NextFrame() (media.Frame, error) {
 			continue
 		}
 
-		// Apply Vorbis I EOS granule trimming so emitted PCM frames match the EOS granule position.
+		// Apply EOS granule trimming so emitted PCM frames match the EOS granule position.
 		if pkt.EOS && pkt.GranulePosition >= 0 {
-			if d.samplePos >= pkt.GranulePosition {
+			if d.rawPos >= pkt.GranulePosition {
 				return media.Frame{}, io.EOF
 			}
-			if d.samplePos+numFrames > pkt.GranulePosition {
-				keep := pkt.GranulePosition - d.samplePos
+			if d.rawPos+numFrames > pkt.GranulePosition {
+				keep := pkt.GranulePosition - d.rawPos
 				samples = samples[:int(keep)*channels]
 				numFrames = keep
 			}
 		}
 
-		// Discard leading frames when finishing a sample-accurate seek.
+		// Discard leading frames for initial PreSkip or sample-accurate seek pre-roll.
 		if d.pendingTrim > 0 {
 			if d.pendingTrim >= numFrames {
-				d.samplePos += numFrames
+				d.rawPos += numFrames
 				d.pendingTrim -= numFrames
 				if d.eof {
 					return media.Frame{}, io.EOF
@@ -222,17 +302,17 @@ func (d *decoder) NextFrame() (media.Frame, error) {
 			skip := d.pendingTrim
 			samples = samples[int(skip)*channels:]
 			numFrames -= skip
-			d.samplePos += skip
+			d.rawPos += skip
 			d.pendingTrim = 0
 		}
 
-		frameStartPos := d.samplePos
-		d.samplePos += numFrames
+		frameStartPos := d.rawPos
+		d.rawPos += numFrames
 
 		return media.Frame{
 			StreamIndex: 0,
 			Type:        media.MediaTypeAudio,
-			PTS:         samplesToDuration(frameStartPos, d.stream.SampleRate),
+			PTS:         samplesToDuration(frameStartPos-d.preSkip, d.stream.SampleRate),
 			Samples:     samples,
 			SampleRate:  d.stream.SampleRate,
 			Channels:    channels,
@@ -245,47 +325,64 @@ func (d *decoder) Seek(ts time.Duration) error {
 		return media.ErrSeekNotSupported
 	}
 
-	var targetGranule int64
+	var targetPlayable int64
 	if ts > 0 {
-		targetGranule = durationToSamples(ts, d.stream.SampleRate)
+		targetPlayable = durationToSamples(ts, d.stream.SampleRate)
 	}
-	if d.totalGranules >= 0 && (ts >= d.stream.Duration || targetGranule >= d.totalGranules) {
-		d.eof = true
-		d.samplePos = d.totalGranules
-		d.pendingTrim = 0
-		return nil
+	if d.totalGranules >= 0 {
+		totalPlayable := max(int64(0), d.totalGranules-d.preSkip)
+		if ts >= d.stream.Duration || targetPlayable >= totalPlayable {
+			d.eof = true
+			d.rawPos = d.totalGranules
+			d.pendingTrim = 0
+			return nil
+		}
 	}
-	if targetGranule == 0 {
+
+	targetGranule := targetPlayable + d.preSkip
+	if targetPlayable == 0 {
 		if err := d.oggReader.ResetToOffset(d.dataStartOffset); err != nil {
 			return err
 		}
-		d.vorbisDec.Reset()
-		d.samplePos = 0
-		d.pendingTrim = 0
+		d.codec.Reset()
+		d.rawPos = 0
+		d.pendingTrim = d.preSkip
 		d.eof = false
 		return nil
 	}
 
-	bestGranule, err := d.oggReader.SeekGranule(d.serial, targetGranule, d.dataStartOffset)
+	seekGranule := targetGranule - d.preRoll
+	if seekGranule <= 0 {
+		if err := d.oggReader.ResetToOffset(d.dataStartOffset); err != nil {
+			return err
+		}
+		d.codec.Reset()
+		d.rawPos = 0
+		d.pendingTrim = targetGranule
+		d.eof = false
+		return nil
+	}
+
+	bestGranule, err := d.oggReader.SeekGranule(d.serial, seekGranule, d.dataStartOffset)
 	if err != nil {
 		return err
 	}
-	d.vorbisDec.Reset()
+	d.codec.Reset()
 
 	if bestGranule < 0 {
-		d.samplePos = 0
+		d.rawPos = 0
 		d.pendingTrim = targetGranule
 		d.eof = false
 		return nil
 	}
 
 	// Consume packets through the final packet on the page ending at bestGranule
-	// to prime overlap-add state at exact sample position bestGranule.
+	// to prime codec state at exact granule position bestGranule.
 	for {
 		pkt, err := d.oggReader.NextPacket()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				d.samplePos = bestGranule
+				d.rawPos = bestGranule
 				d.pendingTrim = 0
 				d.eof = true
 				return nil
@@ -295,11 +392,11 @@ func (d *decoder) Seek(ts time.Duration) error {
 		if pkt.Serial != d.serial {
 			continue
 		}
-		if _, err := d.vorbisDec.Decode(pkt.Data); err != nil {
+		if _, err := d.codec.Decode(pkt.Data); err != nil {
 			return err
 		}
 		if pkt.GranulePosition == bestGranule {
-			d.samplePos = bestGranule
+			d.rawPos = bestGranule
 			d.pendingTrim = targetGranule - bestGranule
 			d.eof = pkt.EOS
 			return nil
@@ -309,8 +406,8 @@ func (d *decoder) Seek(ts time.Duration) error {
 			if err := d.oggReader.ResetToOffset(d.dataStartOffset); err != nil {
 				return err
 			}
-			d.vorbisDec.Reset()
-			d.samplePos = 0
+			d.codec.Reset()
+			d.rawPos = 0
 			d.pendingTrim = targetGranule
 			d.eof = false
 			return nil
