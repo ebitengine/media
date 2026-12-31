@@ -156,6 +156,7 @@ func NewDecoder(r io.Reader) (media.Decoder, error) {
 		Duration:   framesToDuration(totalFrames, sampleRate),
 		SampleRate: sampleRate,
 		Channels:   channels,
+		Samples:    totalFrames,
 	}
 
 	return &decoder{
@@ -263,14 +264,14 @@ func framesToDuration(frames int64, sampleRate int) time.Duration {
 	sr := int64(sampleRate)
 	sec := frames / sr
 	rem := frames % sr
-	return time.Duration(sec)*time.Second + time.Duration(rem)*time.Second/time.Duration(sr)
+	return time.Duration(sec)*time.Second + time.Duration((rem*int64(time.Second)+sr/2)/sr)
 }
 
 func durationToFrames(ts time.Duration, sampleRate int) int64 {
 	sr := int64(sampleRate)
 	sec := int64(ts / time.Second)
 	rem := int64(ts % time.Second)
-	return sec*sr + rem*sr/int64(time.Second)
+	return sec*sr + (rem*sr+int64(time.Second)/2)/int64(time.Second)
 }
 
 func (d *decoder) Streams() []media.StreamInfo {

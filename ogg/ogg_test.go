@@ -84,14 +84,14 @@ func durationToSamples(ts time.Duration, sampleRate int) int64 {
 	sr := int64(sampleRate)
 	sec := int64(ts / time.Second)
 	rem := int64(ts % time.Second)
-	return sec*sr + rem*sr/int64(time.Second)
+	return sec*sr + (rem*sr+int64(time.Second)/2)/int64(time.Second)
 }
 
 func samplesToDuration(samples int64, sampleRate int) time.Duration {
 	sr := int64(sampleRate)
 	sec := samples / sr
 	rem := samples % sr
-	return time.Duration(sec)*time.Second + time.Duration(rem)*time.Second/time.Duration(sr)
+	return time.Duration(sec)*time.Second + time.Duration((rem*int64(time.Second)+sr/2)/sr)
 }
 
 func oggCRC(data []byte) uint32 {
@@ -206,6 +206,9 @@ func TestStreamsAndDecode(t *testing.T) {
 			}
 
 			decodedFrames := int64(len(samples) / tc.channels)
+			if info.Samples != decodedFrames {
+				t.Errorf("Samples = %d, want %d", info.Samples, decodedFrames)
+			}
 			wantDur := samplesToDuration(decodedFrames, tc.sampleRate)
 			if info.Duration != wantDur {
 				t.Errorf("Duration = %v, want %v (from %d decoded frames)", info.Duration, wantDur, decodedFrames)
@@ -263,6 +266,9 @@ func TestNonZeroInitialOffsetAndNonSeekable(t *testing.T) {
 				if got := d.Streams()[0].Duration; got != wantInfo.Duration {
 					t.Errorf("Duration = %v, want %v", got, wantInfo.Duration)
 				}
+				if got := d.Streams()[0].Samples; got != wantInfo.Samples {
+					t.Errorf("Samples = %d, want %d", got, wantInfo.Samples)
+				}
 
 				gotSamples, _, _ := decodeAll(t, d)
 				if len(gotSamples) != len(wantSamples) {
@@ -307,6 +313,9 @@ func TestNonZeroInitialOffsetAndNonSeekable(t *testing.T) {
 				}
 				if got := d.Streams()[0].Duration; got != 0 {
 					t.Errorf("Duration = %v, want 0", got)
+				}
+				if got := d.Streams()[0].Samples; got != 0 {
+					t.Errorf("Samples = %d, want 0", got)
 				}
 				if err := d.Seek(0); !errors.Is(err, media.ErrSeekNotSupported) {
 					t.Errorf("Seek err = %v, want media.ErrSeekNotSupported", err)
@@ -451,6 +460,54 @@ func TestSeekSampleAccurate(t *testing.T) {
 				t.Errorf("expected non-empty samples after seeking back from EOF")
 			}
 		})
+	}
+}
+
+func TestSeekRoundTrip44100(t *testing.T) {
+	raw := readFixture(t, "mono.ogg")
+	d, err := ogg.NewDecoder(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("NewDecoder failed: %v", err)
+	}
+
+	info := d.Streams()[0]
+	if info.SampleRate != 44100 {
+		t.Fatalf("SampleRate = %d, want 44100", info.SampleRate)
+	}
+
+	fullSamples, _, hasFrame := decodeAll(t, d)
+	if !hasFrame {
+		t.Fatalf("decoded zero frames")
+	}
+	totalSamples := int64(len(fullSamples) / info.Channels)
+	if info.Samples != totalSamples {
+		t.Errorf("Samples = %d, want %d", info.Samples, totalSamples)
+	}
+
+	indices := []int64{0, 1, 2, 3, 7, 100, totalSamples - 2, totalSamples - 1}
+	for _, idx := range indices {
+		ts := samplesToDuration(idx, info.SampleRate)
+		if err := d.Seek(ts); err != nil {
+			t.Fatalf("Seek(%v) for sample %d failed: %v", ts, idx, err)
+		}
+		got, firstPTS, hasFrame := decodeAll(t, d)
+		if !hasFrame {
+			t.Fatalf("Seek(%v) for sample %d produced no frames", ts, idx)
+		}
+		if firstPTS != ts {
+			t.Errorf("sample %d: firstPTS = %v, want %v", idx, firstPTS, ts)
+		}
+		want := fullSamples[int(idx)*info.Channels:]
+		if len(got) != len(want) {
+			t.Errorf("sample %d: decoded %d samples, want %d", idx, len(got), len(want))
+			continue
+		}
+		for i := range want {
+			if diff := math.Abs(float64(got[i] - want[i])); diff > 1e-6 {
+				t.Errorf("sample %d: got[%d] = %v, want %v (diff %v > 1e-6)", idx, i, got[i], want[i], diff)
+				break
+			}
+		}
 	}
 }
 

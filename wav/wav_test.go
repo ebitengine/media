@@ -74,6 +74,13 @@ func (ro readerOnly) Read(p []byte) (int, error) {
 	return ro.r.Read(p)
 }
 
+func framesToDuration(frames int64, sampleRate int) time.Duration {
+	sr := int64(sampleRate)
+	sec := frames / sr
+	rem := frames % sr
+	return time.Duration(sec)*time.Second + time.Duration((rem*int64(time.Second)+sr/2)/sr)
+}
+
 func TestUnknownAndOddChunks(t *testing.T) {
 	// 4 frames of 16-bit mono PCM
 	pcmData := make([]byte, 8)
@@ -138,6 +145,9 @@ func TestUnknownAndOddChunks(t *testing.T) {
 	}
 	if len(frame.Samples) != len(want) {
 		t.Fatalf("len(Samples) = %d, want %d", len(frame.Samples), len(want))
+	}
+	if wantSamples := int64(len(frame.Samples) / streams[0].Channels); streams[0].Samples != wantSamples {
+		t.Errorf("StreamInfo.Samples = %d, want %d", streams[0].Samples, wantSamples)
 	}
 	for i, w := range want {
 		if frame.Samples[i] != w {
@@ -243,6 +253,97 @@ func TestNonSeekableReader(t *testing.T) {
 	}
 	if len(frame.Samples) != 2 || frame.Samples[0] != 0 || frame.Samples[1] != 0.5 {
 		t.Errorf("Samples = %v, want [0 0.5]", frame.Samples)
+	}
+	if info := d.Streams()[0]; info.Samples != int64(len(frame.Samples)/info.Channels) {
+		t.Errorf("StreamInfo.Samples = %d, want %d", info.Samples, len(frame.Samples)/info.Channels)
+	}
+}
+
+func TestSeekRoundTrip44100(t *testing.T) {
+	const (
+		sampleRate   = 44100
+		totalSamples = 2000
+	)
+	pcmData := make([]byte, totalSamples*2)
+	for i := range totalSamples {
+		binary.LittleEndian.PutUint16(pcmData[i*2:], uint16(int16(i+1)))
+	}
+
+	raw := buildWAV(
+		wavChunk{
+			id:   [4]byte{'f', 'm', 't', ' '},
+			data: buildFmtChunk(1, 1, sampleRate, 16),
+		},
+		wavChunk{
+			id:   [4]byte{'d', 'a', 't', 'a'},
+			data: pcmData,
+		},
+	)
+
+	d, err := wav.NewDecoder(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("NewDecoder failed: %v", err)
+	}
+
+	info := d.Streams()[0]
+	var fullSamples []float32
+	for {
+		frame, err := d.NextFrame()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("NextFrame failed: %v", err)
+		}
+		fullSamples = append(fullSamples, frame.Samples...)
+	}
+	if want := int64(len(fullSamples) / info.Channels); info.Samples != want {
+		t.Errorf("StreamInfo.Samples = %d, want %d", info.Samples, want)
+	}
+
+	indices := []int64{0, 1, 2, 3, 7, 100, totalSamples - 2, totalSamples - 1}
+	for _, idx := range indices {
+		ts := framesToDuration(idx, sampleRate)
+		if err := d.Seek(ts); err != nil {
+			t.Fatalf("Seek(%v) for sample %d failed: %v", ts, idx, err)
+		}
+
+		var (
+			got      []float32
+			firstPTS time.Duration
+			hasFrame bool
+		)
+		for {
+			frame, err := d.NextFrame()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatalf("NextFrame after Seek(%v) for sample %d failed: %v", ts, idx, err)
+			}
+			if !hasFrame {
+				firstPTS = frame.PTS
+				hasFrame = true
+			}
+			got = append(got, frame.Samples...)
+		}
+		if !hasFrame {
+			t.Fatalf("Seek(%v) for sample %d produced no frames", ts, idx)
+		}
+		if firstPTS != ts {
+			t.Errorf("sample %d: firstPTS = %v, want %v", idx, firstPTS, ts)
+		}
+		want := fullSamples[int(idx)*info.Channels:]
+		if len(got) != len(want) {
+			t.Errorf("sample %d: decoded %d samples, want %d", idx, len(got), len(want))
+			continue
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("sample %d: got[%d] = %v, want %v", idx, i, got[i], want[i])
+				break
+			}
+		}
 	}
 }
 

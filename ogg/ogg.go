@@ -115,6 +115,7 @@ func newVorbisDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, 
 	dataStartOffset := oggReader.Offset()
 
 	totalGranules := int64(-1)
+	var samples int64
 	var duration time.Duration
 	if seekable {
 		lastGranule, err := oggReader.LastGranulePosition(serial)
@@ -123,6 +124,7 @@ func newVorbisDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, 
 		}
 		if lastGranule >= 0 {
 			totalGranules = lastGranule
+			samples = totalGranules
 			duration = samplesToDuration(totalGranules, vorbisDec.SampleRate())
 		}
 	}
@@ -136,6 +138,7 @@ func newVorbisDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, 
 			Duration:   duration,
 			SampleRate: vorbisDec.SampleRate(),
 			Channels:   vorbisDec.Channels(),
+			Samples:    samples,
 		},
 		serial:          serial,
 		seekable:        seekable,
@@ -175,6 +178,7 @@ func newOpusDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, se
 
 	preSkip := int64(head.PreSkip)
 	totalGranules := int64(-1)
+	var samples int64
 	var duration time.Duration
 	if seekable {
 		lastGranule, err := oggReader.LastGranulePosition(serial)
@@ -183,8 +187,8 @@ func newOpusDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, se
 		}
 		if lastGranule >= 0 {
 			totalGranules = lastGranule
-			totalPlayable := max(int64(0), lastGranule-preSkip)
-			duration = samplesToDuration(totalPlayable, opusDec.SampleRate())
+			samples = max(int64(0), lastGranule-preSkip)
+			duration = samplesToDuration(samples, opusDec.SampleRate())
 		}
 	}
 
@@ -197,6 +201,7 @@ func newOpusDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, se
 			Duration:   duration,
 			SampleRate: opusDec.SampleRate(),
 			Channels:   opusDec.Channels(),
+			Samples:    samples,
 		},
 		serial:          serial,
 		seekable:        seekable,
@@ -228,14 +233,14 @@ func samplesToDuration(samples int64, sampleRate int) time.Duration {
 	sr := int64(sampleRate)
 	sec := samples / sr
 	rem := samples % sr
-	return time.Duration(sec)*time.Second + time.Duration(rem)*time.Second/time.Duration(sr)
+	return time.Duration(sec)*time.Second + time.Duration((rem*int64(time.Second)+sr/2)/sr)
 }
 
 func durationToSamples(ts time.Duration, sampleRate int) int64 {
 	sr := int64(sampleRate)
 	sec := int64(ts / time.Second)
 	rem := int64(ts % time.Second)
-	return sec*sr + rem*sr/int64(time.Second)
+	return sec*sr + (rem*sr+int64(time.Second)/2)/int64(time.Second)
 }
 
 func (d *decoder) Streams() []media.StreamInfo {

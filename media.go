@@ -40,6 +40,8 @@ type StreamInfo struct {
 	SampleRate int
 	// Channels is the number of audio channels, or 0 for non-audio streams.
 	Channels int
+	// Samples is the total number of audio PCM frames (samples per channel), or 0 if unknown or for non-audio streams.
+	Samples int64
 	// Width is the video frame width in pixels, or 0 for non-video streams.
 	Width int
 	// Height is the video frame height in pixels, or 0 for non-video streams.

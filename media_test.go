@@ -295,6 +295,9 @@ func TestWAVIntegrationAllFormats(t *testing.T) {
 			if len(decoded) != len(wantSamples) {
 				t.Fatalf("decoded sample count = %d, want %d", len(decoded), len(wantSamples))
 			}
+			if wantFrames := int64(len(decoded) / channels); streams[0].Samples != wantFrames {
+				t.Errorf("Samples = %d, want %d", streams[0].Samples, wantFrames)
+			}
 			for i, w := range wantSamples {
 				if diff := math.Abs(float64(decoded[i] - w)); diff > tc.eps {
 					t.Fatalf("sample[%d] = %v, want %v (diff %v > %v)", i, decoded[i], w, diff, tc.eps)
@@ -407,8 +410,22 @@ func TestOggEndToEnd(t *testing.T) {
 					t.Errorf("format = %q, want %q", format, "ogg")
 				}
 				streams := dec.Streams()
-				if len(streams) != 1 || streams[0].Type != media.MediaTypeAudio || streams[0].SampleRate != tc.sampleRate || streams[0].Duration <= 0 {
+				if len(streams) != 1 || streams[0].Type != media.MediaTypeAudio || streams[0].SampleRate != tc.sampleRate || streams[0].Duration <= 0 || streams[0].Samples <= 0 {
 					t.Fatalf("unexpected streams: %+v", streams)
+				}
+				var decoded int64
+				for {
+					frame, err := dec.NextFrame()
+					if errors.Is(err, io.EOF) {
+						break
+					}
+					if err != nil {
+						t.Fatalf("NextFrame failed: %v", err)
+					}
+					decoded += int64(len(frame.Samples) / streams[0].Channels)
+				}
+				if streams[0].Samples != decoded {
+					t.Errorf("Samples = %d, want %d", streams[0].Samples, decoded)
 				}
 				if err := dec.Seek(250 * time.Millisecond); err != nil {
 					t.Fatalf("Seek failed: %v", err)
@@ -437,6 +454,9 @@ func TestOggEndToEnd(t *testing.T) {
 				}
 				if got := dec.Streams()[0].Duration; got != 0 {
 					t.Errorf("Duration = %v, want 0", got)
+				}
+				if got := dec.Streams()[0].Samples; got != 0 {
+					t.Errorf("Samples = %d, want 0", got)
 				}
 				if err := dec.Seek(0); !errors.Is(err, media.ErrSeekNotSupported) {
 					t.Errorf("Seek err = %v, want media.ErrSeekNotSupported", err)
