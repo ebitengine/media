@@ -5,6 +5,8 @@ package vorbis
 
 // Exported bridges for black-box unit tests in package vorbis_test.
 
+const MaxSampleRate = maxSampleRate
+
 type BitReader struct {
 	r bitReader
 }

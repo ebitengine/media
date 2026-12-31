@@ -15,6 +15,8 @@ const (
 	packetTypeID      = 1
 	packetTypeComment = 3
 	packetTypeSetup   = 5
+
+	maxSampleRate = 1 << 24
 )
 
 // Header holds metadata parsed from a Vorbis identification header packet.
@@ -41,7 +43,7 @@ func ParseIdentificationHeader(pkt []byte) (Header, error) {
 		return Header{}, errors.New("vorbis: invalid channel count")
 	}
 	sampleRate := binary.LittleEndian.Uint32(pkt[12:16])
-	if sampleRate == 0 {
+	if sampleRate == 0 || sampleRate > maxSampleRate {
 		return Header{}, errors.New("vorbis: invalid sample rate")
 	}
 	bs := pkt[28]

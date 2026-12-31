@@ -592,6 +592,16 @@ func TestMalformedInputs(t *testing.T) {
 		func() []byte { b := append([]byte(nil), id...); b[11] = 0; return b }(),
 		func() []byte { b := append([]byte(nil), id...); b[28] = 0x56; return b }(), // bs0 > bs1
 		func() []byte { b := append([]byte(nil), id...); b[29] = 0; return b }(),    // framing = 0
+		func() []byte {
+			b := append([]byte(nil), id...)
+			binary.LittleEndian.PutUint32(b[12:16], vorbis.MaxSampleRate+1)
+			return b
+		}(),
+		func() []byte {
+			b := append([]byte(nil), id...)
+			binary.LittleEndian.PutUint32(b[12:16], 0xffffffff)
+			return b
+		}(),
 	}
 	for i, bad := range badIDs {
 		if _, err := vorbis.ParseIdentificationHeader(bad); err == nil {
