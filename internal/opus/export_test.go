@@ -65,3 +65,65 @@ func (r *RangeDecoder) SetStateForTellFrac(rng uint32, nbitsTotal int) {
 	r.d.rng = rng
 	r.d.nbitsTotal = nbitsTotal
 }
+
+type CELTDecoder struct {
+	d *celtDecoder
+}
+
+func NewCELTDecoder(channels int) *CELTDecoder {
+	return &CELTDecoder{
+		d: newCELTDecoder(channels),
+	}
+}
+
+func (c *CELTDecoder) Reset() {
+	c.d.reset()
+}
+
+func (c *CELTDecoder) DecodeFrame(rd *RangeDecoder, frameSize int, codedStereo bool, startBand, endBand int, out []float32) error {
+	return c.d.decodeFrame(&rd.d, frameSize, codedStereo, startBand, endBand, out)
+}
+
+func CELTBandwidthEndBand(bw Bandwidth) int {
+	return celtBandwidthEndBand(bw)
+}
+
+func CELTIMDCTFull(lm int, x []float64, stride int, y []float64) {
+	var sc celtIMDCTScratch
+	celtIMDCTPlans[lm].imdctFull(x, stride, y, &sc)
+}
+
+func CELTIMDCTOverlapAdd(lm, shortBlocks int, x, prevOverlap, out []float64) {
+	var sc celtIMDCTScratch
+	celtIMDCTOverlapAdd(lm, shortBlocks, x, prevOverlap, out, &sc)
+}
+
+func CELTWindow() []float64 {
+	out := make([]float64, len(celtWindow))
+	copy(out, celtWindow[:])
+	return out
+}
+
+func CELTNCWRS(n, k int) uint32 {
+	var u [celtMaxPulses + 2]uint32
+	celtCWRSDecodeRow(n, k, u[:k+2])
+	return u[k] + u[k+1]
+}
+
+func CELTCWRSI(n, k int, idx uint32) []int {
+	var u [celtMaxPulses + 2]uint32
+	celtCWRSDecodeRow(n, k, u[:k+2])
+	y := make([]int, n)
+	celtCWRSI(n, k, idx, y, u[:k+2])
+	return y
+}
+
+func CELTNormaliseResidual(y []int) []float64 {
+	x := make([]float64, len(y))
+	celtNormaliseResidual(y, x, len(y))
+	return x
+}
+
+func CELTDecLaplace(rd *RangeDecoder, fs, decay uint32) int {
+	return celtDecLaplace(&rd.d, fs, decay)
+}
