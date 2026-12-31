@@ -45,8 +45,8 @@ func TestFFmpegDiff(t *testing.T) {
 
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		if os.Getenv("MEDIA_FFMPEG_DIFF") == "1" {
-			t.Fatalf("MEDIA_FFMPEG_DIFF=1 is set, but ffmpeg was not found in PATH: %v", err)
+		if os.Getenv("EBITENGINE_MEDIA_FFMPEG_DIFF") == "1" {
+			t.Fatalf("EBITENGINE_MEDIA_FFMPEG_DIFF=1 is set, but ffmpeg was not found in PATH: %v", err)
 		}
 		t.Skip("ffmpeg not found in PATH")
 	}

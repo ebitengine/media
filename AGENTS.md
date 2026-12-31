@@ -7,7 +7,7 @@
 ## Hard Constraints
 
 - **Pure Go / Zero External Dependencies**: Use only the Go standard library. No Cgo, and avoid `unsafe`.
-- **Verification**: All changes must pass `gofmt -s`, `go vet ./...`, `go test -race ./...`, and `MEDIA_FFMPEG_DIFF=1 go test -v -run TestFFmpegDiff ./...` (when `ffmpeg` is available, and on Linux CI).
+- **Verification**: All changes must pass `gofmt -s`, `go vet ./...`, `go test -race ./...`, and `EBITENGINE_MEDIA_FFMPEG_DIFF=1 go test -v -run TestFFmpegDiff ./...` (when `ffmpeg` is available, and on Linux CI).
 
 ## Package Structure
 
