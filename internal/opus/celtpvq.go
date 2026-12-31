@@ -1103,18 +1103,14 @@ func celtQuantAllBands(
 		// Determine lowband folding source.
 		var lowbandX, lowbandY []float64
 		effectiveLowband := -1
-		if lowbandOffset != 0 && (spread != 0 || shortBlocks > 1 || b == 0) {
+		var fillX int
+		var fillY int
+		if lowbandOffset != 0 && (spread != 3 || shortBlocks > 1 || tfChange < 0) {
 			effectiveLowband = max(0, (celtEBands[lowbandOffset]<<lm)-normOffset-n)
 			lowbandX = norm[0][effectiveLowband : effectiveLowband+n]
 			if cCount == 2 {
 				lowbandY = norm[1][effectiveLowband : effectiveLowband+n]
 			}
-		}
-
-		// Compute fill bitmask from collapseMasks of folded bands.
-		var fillX int
-		var fillY int
-		if effectiveLowband >= 0 {
 			foldStart := effectiveLowband + normOffset
 			foldEnd := foldStart + n
 			for k := start; k < i; k++ {
@@ -1127,6 +1123,9 @@ func celtQuantAllBands(
 					}
 				}
 			}
+		} else {
+			fillX = (1 << shortBlocks) - 1
+			fillY = fillX
 		}
 
 		// Apply recombine and time_divide to lowbandX and fillX.
@@ -1207,7 +1206,7 @@ func celtQuantAllBands(
 				}
 				cmY = celtQuantBand(&ctx, yBand, n, b/2, b0, lowbandY, lm, normOutY, 1.0, lowbandScratch[:], fillY)
 			} else {
-				fillStereo := fillX | (fillY << b0)
+				fillStereo := fillX | fillY
 				cmX = celtQuantBandStereo(&ctx, xBand, yBand, n, b, b0, lowbandX, lm, normOut, lowbandScratch[:], fillStereo)
 				cmY = cmX
 				copy(normOutY, normOut)
