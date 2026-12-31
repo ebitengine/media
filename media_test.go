@@ -9,11 +9,14 @@ import (
 	"errors"
 	"io"
 	"math"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/ebitengine/media"
+	_ "github.com/ebitengine/media/ogg"
 	_ "github.com/ebitengine/media/wav"
 )
 
@@ -349,6 +352,72 @@ func TestNewDecoderPreservesSeekabilityAndNonSeekable(t *testing.T) {
 		}
 		if format != "wav" {
 			t.Errorf("format = %q, want %q", format, "wav")
+		}
+		if err := dec.Seek(0); !errors.Is(err, media.ErrSeekNotSupported) {
+			t.Errorf("Seek err = %v, want media.ErrSeekNotSupported", err)
+		}
+		frame, err := dec.NextFrame()
+		if err != nil {
+			t.Fatalf("NextFrame failed: %v", err)
+		}
+		if len(frame.Samples) == 0 {
+			t.Errorf("expected non-empty samples")
+		}
+	})
+}
+
+func TestOggEndToEnd(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("ogg", "testdata", "mono.ogg"))
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+
+	t.Run("ReadSeeker at non-zero initial offset", func(t *testing.T) {
+		prefix := []byte("PREFIX1234")
+		prefixed := append(append([]byte(nil), prefix...), raw...)
+		rs := bytes.NewReader(prefixed)
+		if _, err := rs.Seek(int64(len(prefix)), io.SeekStart); err != nil {
+			t.Fatalf("initial Seek failed: %v", err)
+		}
+
+		dec, format, err := media.NewDecoder(rs)
+		if err != nil {
+			t.Fatalf("NewDecoder failed: %v", err)
+		}
+		if format != "ogg" {
+			t.Errorf("format = %q, want %q", format, "ogg")
+		}
+		streams := dec.Streams()
+		if len(streams) != 1 || streams[0].Type != media.MediaTypeAudio || streams[0].Duration <= 0 {
+			t.Fatalf("unexpected streams: %+v", streams)
+		}
+		if err := dec.Seek(250 * time.Millisecond); err != nil {
+			t.Fatalf("Seek failed: %v", err)
+		}
+		frame, err := dec.NextFrame()
+		if err != nil {
+			t.Fatalf("NextFrame failed: %v", err)
+		}
+		if frame.PTS != 250*time.Millisecond {
+			t.Errorf("PTS = %v, want 250ms", frame.PTS)
+		}
+		if len(frame.Samples) == 0 {
+			t.Errorf("expected non-empty samples")
+		}
+	})
+
+	t.Run("pure io.Reader", func(t *testing.T) {
+		dec, format, err := media.NewDecoder(readerOnly{
+			r: bytes.NewReader(raw),
+		})
+		if err != nil {
+			t.Fatalf("NewDecoder failed: %v", err)
+		}
+		if format != "ogg" {
+			t.Errorf("format = %q, want %q", format, "ogg")
+		}
+		if got := dec.Streams()[0].Duration; got != 0 {
+			t.Errorf("Duration = %v, want 0", got)
 		}
 		if err := dec.Seek(0); !errors.Is(err, media.ErrSeekNotSupported) {
 			t.Errorf("Seek err = %v, want media.ErrSeekNotSupported", err)

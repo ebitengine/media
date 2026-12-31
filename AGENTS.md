@@ -7,13 +7,13 @@
 ## Hard Constraints
 
 - **Pure Go / Zero External Dependencies**: Use only the Go standard library. No Cgo, and avoid `unsafe`.
-- **Verification**: All changes must pass `gofmt -s`, `go vet ./...`, and `go test -race ./...`.
+- **Verification**: All changes must pass `gofmt -s`, `go vet ./...`, `go test -race ./...`, and `MEDIA_FFMPEG_DIFF=1 go test -v -run TestFFmpegDiff ./...` (when `ffmpeg` is available, and on Linux CI).
 
 ## Package Structure
 
 - `media` (root): Minimal public API with `Decoder` interface, `StreamInfo`, `Frame`, `MediaType`, sentinel errors (`ErrFormat`, `ErrSeekNotSupported`), format registry (`RegisterFormat`), and entry point (`NewDecoder`). Must have zero imports of subpackages.
-- `media/<format>`: Format decoder packages (e.g., `wav`). Register via `media.RegisterFormat` in `init()` and expose `NewDecoder(r io.Reader) (media.Decoder, error)`.
-- `media/internal/<pkg>`: Shared internal container parsers and codec decoders (e.g., `internal/riff`, `internal/pcm`, and future `internal/ogg`, `internal/vorbis`, `internal/opus`, `internal/ebml`).
+- `media/<format>`: Format decoder packages (`wav`, `ogg`). Register via `media.RegisterFormat` in `init()` and expose `NewDecoder(r io.Reader) (media.Decoder, error)`.
+- `media/internal/<pkg>`: Shared internal container parsers and codec decoders (`internal/riff`, `internal/pcm`, `internal/ogg`, `internal/vorbis`, and future `internal/opus`, `internal/ebml`).
 
 ## Architecture & Design Decisions
 
