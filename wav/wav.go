@@ -53,6 +53,9 @@ type decoder struct {
 	pos         int64
 	framePos    int64
 	buf         []byte
+	pendingLen  int
+	pendingErr  error
+	eof         bool
 }
 
 // NewDecoder returns a media.Decoder for a WAV stream.
@@ -64,10 +67,8 @@ func NewDecoder(r io.Reader) (media.Decoder, error) {
 	var baseOffset int64
 	rs, isSeeker := r.(io.ReadSeeker)
 	if isSeeker {
-		var err error
-		baseOffset, err = rs.Seek(0, io.SeekCurrent)
-		if err != nil {
-			return nil, err
+		if off, err := rs.Seek(0, io.SeekCurrent); err == nil {
+			baseOffset = off
 		}
 	}
 
@@ -144,12 +145,36 @@ func NewDecoder(r io.Reader) (media.Decoder, error) {
 		}
 	}
 
+	if riff.IsPlaceholderSize(uint32(dataSize)) {
+		resolved := false
+		if isSeeker {
+			if cur, err := rs.Seek(0, io.SeekCurrent); err == nil {
+				if end, err := rs.Seek(0, io.SeekEnd); err == nil {
+					if _, err := rs.Seek(cur, io.SeekStart); err != nil {
+						return nil, err
+					}
+					if end >= cur {
+						dataSize = end - cur
+						resolved = true
+					}
+				}
+			}
+		}
+		if !resolved {
+			dataSize = -1
+			rs = nil
+		}
+	}
+
 	pcmDec, err := pcm.NewDecoder(pcmFormat, channels)
 	if err != nil {
 		return nil, err
 	}
 
-	totalFrames := dataSize / int64(blockAlign)
+	var totalFrames int64
+	if dataSize >= 0 {
+		totalFrames = dataSize / int64(blockAlign)
+	}
 	stream := media.StreamInfo{
 		Index:      0,
 		Type:       media.MediaTypeAudio,
@@ -202,7 +227,7 @@ func parseFmtChunk(b []byte) (pcm.Format, int, int, int, error) {
 			return pcm.FormatUnknown, 0, 0, 0, fmt.Errorf("wav: extensible fmt chunk too small: %d", len(b))
 		}
 		cbSize := binary.LittleEndian.Uint16(b[16:18])
-		if cbSize < 22 {
+		if cbSize < 22 || 18+int(cbSize) > len(b) {
 			return pcm.FormatUnknown, 0, 0, 0, fmt.Errorf("wav: invalid extensible cbSize %d", cbSize)
 		}
 		validBits := int(binary.LittleEndian.Uint16(b[18:20]))
@@ -279,6 +304,10 @@ func (d *decoder) Streams() []media.StreamInfo {
 }
 
 func (d *decoder) NextFrame() (media.Frame, error) {
+	if d.dataSize < 0 {
+		return d.nextFrameUnknownLength()
+	}
+
 	remFrames := (d.dataSize - d.pos) / int64(d.blockAlign)
 	if remFrames <= 0 {
 		return media.Frame{}, io.EOF
@@ -301,6 +330,81 @@ func (d *decoder) NextFrame() (media.Frame, error) {
 
 	pts := framesToDuration(d.framePos, d.stream.SampleRate)
 	d.pos += int64(n)
+	d.framePos += frames
+
+	return media.Frame{
+		StreamIndex: 0,
+		Type:        media.MediaTypeAudio,
+		PTS:         pts,
+		Samples:     samples,
+		SampleRate:  d.stream.SampleRate,
+		Channels:    d.stream.Channels,
+	}, nil
+}
+
+func (d *decoder) nextFrameUnknownLength() (media.Frame, error) {
+	if d.pendingErr != nil {
+		err := d.pendingErr
+		d.pendingErr = nil
+		return media.Frame{}, err
+	}
+	if d.eof {
+		return media.Frame{}, io.EOF
+	}
+
+	n := d.pendingLen
+	d.pendingLen = 0
+	var readErr error
+	var emptyReads int
+	for n < len(d.buf) {
+		rn, err := d.r.Read(d.buf[n:])
+		n += rn
+		if err != nil {
+			readErr = err
+			break
+		}
+		if rn == 0 {
+			emptyReads++
+			if emptyReads >= 100 {
+				readErr = io.ErrNoProgress
+				break
+			}
+			continue
+		}
+		emptyReads = 0
+	}
+
+	isEOF := errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF)
+	if isEOF {
+		d.eof = true
+	}
+
+	completeBytes := (n / d.blockAlign) * d.blockAlign
+	rem := n - completeBytes
+	if completeBytes == 0 {
+		if isEOF {
+			return media.Frame{}, io.EOF
+		}
+		d.pendingLen = rem
+		return media.Frame{}, readErr
+	}
+
+	samples, err := d.pcm.Decode(d.buf[:completeBytes])
+	if err != nil {
+		return media.Frame{}, err
+	}
+
+	if !isEOF && rem > 0 {
+		copy(d.buf[:rem], d.buf[completeBytes:n])
+		d.pendingLen = rem
+	}
+	if readErr != nil && !isEOF {
+		d.pendingErr = readErr
+	}
+
+	frames := int64(completeBytes / d.blockAlign)
+	pts := framesToDuration(d.framePos, d.stream.SampleRate)
+	d.pos += int64(completeBytes)
 	d.framePos += frames
 
 	return media.Frame{

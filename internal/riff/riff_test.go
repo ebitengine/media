@@ -383,3 +383,144 @@ func TestReaderSeekSkip(t *testing.T) {
 		}
 	})
 }
+
+type seekStartOnlyReader struct {
+	rs io.ReadSeeker
+}
+
+func (s *seekStartOnlyReader) Read(p []byte) (int, error) {
+	return s.rs.Read(p)
+}
+
+func (s *seekStartOnlyReader) Seek(offset int64, whence int) (int64, error) {
+	if whence != io.SeekStart {
+		return 0, errors.ErrUnsupported
+	}
+	return s.rs.Seek(offset, whence)
+}
+
+func TestReaderPlaceholderSizes(t *testing.T) {
+	t.Run("placeholder RIFF and data sizes", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			riffSize uint32
+			dataSize uint32
+		}{
+			{
+				name:     "riff 0 data 0",
+				riffSize: 0,
+				dataSize: 0,
+			},
+			{
+				name:     "riff 0xffffffff data 0xffffffff",
+				riffSize: 0xffffffff,
+				dataSize: 0xffffffff,
+			},
+			{
+				name:     "bounded riff with data 0xffffffff",
+				riffSize: 20, // WAVE(4) + fmt (8+0) + data(8)
+				dataSize: 0xffffffff,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				var buf bytes.Buffer
+				buf.WriteString("RIFF")
+				var sz [4]byte
+				binary.LittleEndian.PutUint32(sz[:], tc.riffSize)
+				buf.Write(sz[:])
+				buf.WriteString("WAVE")
+				buf.WriteString("fmt ")
+				binary.LittleEndian.PutUint32(sz[:], 0)
+				buf.Write(sz[:])
+				buf.WriteString("data")
+				binary.LittleEndian.PutUint32(sz[:], tc.dataSize)
+				buf.Write(sz[:])
+				buf.Write([]byte{1, 2, 3, 4})
+
+				rr, err := riff.NewReader(bytes.NewReader(buf.Bytes()))
+				if err != nil {
+					t.Fatalf("NewReader failed: %v", err)
+				}
+				c, err := rr.Next()
+				if err != nil {
+					t.Fatalf("Next(1) failed: %v", err)
+				}
+				if got, want := c.ID, [4]byte{'f', 'm', 't', ' '}; got != want {
+					t.Errorf("chunk 1 ID = %q, want %q", got, want)
+				}
+				c, err = rr.Next()
+				if err != nil {
+					t.Fatalf("Next(2) failed: %v", err)
+				}
+				if got, want := c.ID, [4]byte{'d', 'a', 't', 'a'}; got != want {
+					t.Errorf("chunk 2 ID = %q, want %q", got, want)
+				}
+				if got, want := c.Size, tc.dataSize; got != want {
+					t.Errorf("chunk 2 Size = %d, want %d", got, want)
+				}
+			})
+		}
+	})
+
+	t.Run("huge non-data chunk rejected", func(t *testing.T) {
+		var buf bytes.Buffer
+		buf.WriteString("RIFF")
+		var sz [4]byte
+		binary.LittleEndian.PutUint32(sz[:], 20)
+		buf.Write(sz[:])
+		buf.WriteString("WAVE")
+		buf.WriteString("JUNK")
+		binary.LittleEndian.PutUint32(sz[:], 0x7fffffff)
+		buf.Write(sz[:])
+		buf.Write([]byte{1, 2, 3, 4})
+
+		rr, err := riff.NewReader(bytes.NewReader(buf.Bytes()))
+		if err != nil {
+			t.Fatalf("NewReader failed: %v", err)
+		}
+		if _, err := rr.Next(); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("Next err = %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+
+	t.Run("skip falls back when SeekCurrent unsupported", func(t *testing.T) {
+		raw := buildRIFF([4]byte{'W', 'A', 'V', 'E'}, []struct {
+			id   [4]byte
+			data []byte
+		}{
+			{
+				id:   [4]byte{'J', 'U', 'N', 'K'},
+				data: []byte{1, 2, 3, 4},
+			},
+			{
+				id:   [4]byte{'N', 'E', 'X', 'T'},
+				data: []byte("ok"),
+			},
+		})
+		rr, err := riff.NewReader(&seekStartOnlyReader{
+			rs: bytes.NewReader(raw),
+		})
+		if err != nil {
+			t.Fatalf("NewReader failed: %v", err)
+		}
+		if _, err := rr.Next(); err != nil {
+			t.Fatalf("Next(1) failed: %v", err)
+		}
+		c, err := rr.Next()
+		if err != nil {
+			t.Fatalf("Next(2) failed: %v", err)
+		}
+		if got, want := c.ID, [4]byte{'N', 'E', 'X', 'T'}; got != want {
+			t.Errorf("chunk 2 ID = %q, want %q", got, want)
+		}
+		got, err := io.ReadAll(rr)
+		if err != nil {
+			t.Fatalf("ReadAll failed: %v", err)
+		}
+		if string(got) != "ok" {
+			t.Errorf("chunk 2 data = %q, want %q", got, "ok")
+		}
+	})
+}

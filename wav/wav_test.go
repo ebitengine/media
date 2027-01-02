@@ -626,3 +626,334 @@ func TestNextFrameAllocs(t *testing.T) {
 		t.Errorf("AllocsPerRun = %v, want 0", allocs)
 	}
 }
+
+func buildStreamingWAV(riffSize, dataSize uint32, fmtChunk, pcmData []byte) []byte {
+	var out bytes.Buffer
+	var sz [4]byte
+
+	out.WriteString("RIFF")
+	binary.LittleEndian.PutUint32(sz[:], riffSize)
+	out.Write(sz[:])
+	out.WriteString("WAVE")
+
+	out.WriteString("fmt ")
+	binary.LittleEndian.PutUint32(sz[:], uint32(len(fmtChunk)))
+	out.Write(sz[:])
+	out.Write(fmtChunk)
+	if len(fmtChunk)%2 != 0 {
+		out.WriteByte(0)
+	}
+
+	out.WriteString("data")
+	binary.LittleEndian.PutUint32(sz[:], dataSize)
+	out.Write(sz[:])
+	out.Write(pcmData)
+	return out.Bytes()
+}
+
+type oneByteReader struct {
+	r io.Reader
+}
+
+func (o oneByteReader) Read(p []byte) (int, error) {
+	if len(p) > 1 {
+		p = p[:1]
+	}
+	return o.r.Read(p)
+}
+
+type failingSeeker struct {
+	r io.Reader
+}
+
+func (f failingSeeker) Read(p []byte) (int, error) {
+	return f.r.Read(p)
+}
+
+func (f failingSeeker) Seek(offset int64, whence int) (int64, error) {
+	return 0, errors.ErrUnsupported
+}
+
+type seekStartOnlyReader struct {
+	rs io.ReadSeeker
+}
+
+func (s *seekStartOnlyReader) Read(p []byte) (int, error) {
+	return s.rs.Read(p)
+}
+
+func (s *seekStartOnlyReader) Seek(offset int64, whence int) (int64, error) {
+	if whence != io.SeekStart {
+		return 0, errors.ErrUnsupported
+	}
+	return s.rs.Seek(offset, whence)
+}
+
+type scriptedRead struct {
+	data []byte
+	err  error
+}
+
+type scriptedReader struct {
+	reads []scriptedRead
+	index int
+}
+
+func (s *scriptedReader) Read(p []byte) (int, error) {
+	if s.index >= len(s.reads) {
+		return 0, io.EOF
+	}
+	step := s.reads[s.index]
+	s.index++
+	n := copy(p, step.data)
+	return n, step.err
+}
+
+func TestPlaceholderDataSize(t *testing.T) {
+	// 2 stereo 16-bit frames (8 bytes) plus 2 trailing partial bytes.
+	fullPCM := []byte{
+		0x00, 0x00, 0x00, 0x40, // frame 0: 0, +0.5
+		0x00, 0xC0, 0x00, 0x20, // frame 1: -0.5, +0.25
+	}
+	wantSamples := []float32{0, 0.5, -0.5, 0.25}
+	fmtChunk := buildFmtChunk(1, 2, 1000, 16)
+
+	placeholderCases := []struct {
+		name     string
+		riffSize uint32
+		dataSize uint32
+	}{
+		{
+			name:     "size 0",
+			riffSize: 0,
+			dataSize: 0,
+		},
+		{
+			name:     "size 0xffffffff",
+			riffSize: 0xffffffff,
+			dataSize: 0xffffffff,
+		},
+	}
+
+	for _, tc := range placeholderCases {
+		t.Run("seekable/"+tc.name, func(t *testing.T) {
+			raw := buildStreamingWAV(tc.riffSize, tc.dataSize, fmtChunk, fullPCM)
+			d, err := wav.NewDecoder(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatalf("NewDecoder failed: %v", err)
+			}
+			info := d.Streams()[0]
+			if info.Samples != 2 {
+				t.Errorf("StreamInfo.Samples = %d, want 2", info.Samples)
+			}
+			if wantDur := 2 * time.Millisecond; info.Duration != wantDur {
+				t.Errorf("StreamInfo.Duration = %v, want %v", info.Duration, wantDur)
+			}
+
+			frame, err := d.NextFrame()
+			if err != nil {
+				t.Fatalf("NextFrame failed: %v", err)
+			}
+			if len(frame.Samples) != len(wantSamples) {
+				t.Fatalf("len(Samples) = %d, want %d", len(frame.Samples), len(wantSamples))
+			}
+			for i, w := range wantSamples {
+				if frame.Samples[i] != w {
+					t.Errorf("Samples[%d] = %v, want %v", i, frame.Samples[i], w)
+				}
+			}
+			if _, err := d.NextFrame(); !errors.Is(err, io.EOF) {
+				t.Errorf("second NextFrame err = %v, want io.EOF", err)
+			}
+
+			if err := d.Seek(time.Millisecond); err != nil {
+				t.Fatalf("Seek(1ms) failed: %v", err)
+			}
+			frame, err = d.NextFrame()
+			if err != nil {
+				t.Fatalf("NextFrame after Seek failed: %v", err)
+			}
+			if len(frame.Samples) != 2 || frame.Samples[0] != -0.5 || frame.Samples[1] != 0.25 {
+				t.Errorf("Samples after Seek = %v, want [-0.5 0.25]", frame.Samples)
+			}
+		})
+
+		t.Run("non-seekable one-byte reads with trailing partial frame/"+tc.name, func(t *testing.T) {
+			pcmWithPartial := append(append([]byte(nil), fullPCM...), 0x12, 0x34)
+			raw := buildStreamingWAV(tc.riffSize, tc.dataSize, fmtChunk, pcmWithPartial)
+			d, err := wav.NewDecoder(oneByteReader{
+				r: bytes.NewReader(raw),
+			})
+			if err != nil {
+				t.Fatalf("NewDecoder failed: %v", err)
+			}
+			info := d.Streams()[0]
+			if info.Samples != 0 || info.Duration != 0 {
+				t.Errorf("StreamInfo = %+v, want Samples=0 Duration=0", info)
+			}
+			if err := d.Seek(0); !errors.Is(err, media.ErrSeekNotSupported) {
+				t.Errorf("Seek err = %v, want media.ErrSeekNotSupported", err)
+			}
+
+			var got []float32
+			for {
+				frame, err := d.NextFrame()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatalf("NextFrame failed: %v", err)
+				}
+				got = append(got, frame.Samples...)
+			}
+			if len(got) != len(wantSamples) {
+				t.Fatalf("len(got) = %d, want %d", len(got), len(wantSamples))
+			}
+			for i, w := range wantSamples {
+				if got[i] != w {
+					t.Errorf("got[%d] = %v, want %v", i, got[i], w)
+				}
+			}
+		})
+
+		t.Run("failing seeker/"+tc.name, func(t *testing.T) {
+			raw := buildStreamingWAV(tc.riffSize, tc.dataSize, fmtChunk, fullPCM)
+			d, err := wav.NewDecoder(failingSeeker{
+				r: bytes.NewReader(raw),
+			})
+			if err != nil {
+				t.Fatalf("NewDecoder failed: %v", err)
+			}
+			info := d.Streams()[0]
+			if info.Samples != 0 || info.Duration != 0 {
+				t.Errorf("StreamInfo = %+v, want Samples=0 Duration=0", info)
+			}
+			if err := d.Seek(0); !errors.Is(err, media.ErrSeekNotSupported) {
+				t.Errorf("Seek err = %v, want media.ErrSeekNotSupported", err)
+			}
+			frame, err := d.NextFrame()
+			if err != nil {
+				t.Fatalf("NextFrame failed: %v", err)
+			}
+			if len(frame.Samples) != len(wantSamples) {
+				t.Fatalf("len(Samples) = %d, want %d", len(frame.Samples), len(wantSamples))
+			}
+		})
+	}
+
+	t.Run("transient read error preserves partial frame", func(t *testing.T) {
+		header := buildStreamingWAV(0xffffffff, 0xffffffff, fmtChunk, nil)
+		errTemp := errors.New("temporary read error")
+		sr := &scriptedReader{
+			reads: []scriptedRead{
+				{
+					data: fullPCM[:6], // 1 complete frame (4 bytes) + 2 partial bytes
+					err:  errTemp,
+				},
+				{
+					data: fullPCM[6:], // remaining 2 bytes of frame 1
+					err:  io.EOF,
+				},
+			},
+		}
+
+		d, err := wav.NewDecoder(io.MultiReader(bytes.NewReader(header), sr))
+		if err != nil {
+			t.Fatalf("NewDecoder failed: %v", err)
+		}
+
+		frame1, err := d.NextFrame()
+		if err != nil {
+			t.Fatalf("NextFrame(1) failed: %v", err)
+		}
+		if len(frame1.Samples) != 2 || frame1.Samples[0] != 0 || frame1.Samples[1] != 0.5 {
+			t.Errorf("frame1.Samples = %v, want [0 0.5]", frame1.Samples)
+		}
+
+		if _, err := d.NextFrame(); !errors.Is(err, errTemp) {
+			t.Errorf("NextFrame(2) err = %v, want %v", err, errTemp)
+		}
+
+		frame2, err := d.NextFrame()
+		if err != nil {
+			t.Fatalf("NextFrame(3) failed: %v", err)
+		}
+		if len(frame2.Samples) != 2 || frame2.Samples[0] != -0.5 || frame2.Samples[1] != 0.25 {
+			t.Errorf("frame2.Samples = %v, want [-0.5 0.25]", frame2.Samples)
+		}
+
+		if _, err := d.NextFrame(); !errors.Is(err, io.EOF) {
+			t.Errorf("NextFrame(4) err = %v, want io.EOF", err)
+		}
+	})
+}
+
+func TestSeekStartOnlyReader(t *testing.T) {
+	pcmData := []byte{0x00, 0x00, 0x00, 0x40}
+	raw := buildWAV(
+		wavChunk{
+			id:   [4]byte{'J', 'U', 'N', 'K'},
+			data: []byte{1, 2, 3, 4},
+		},
+		wavChunk{
+			id:   [4]byte{'f', 'm', 't', ' '},
+			data: buildFmtChunk(1, 1, 1000, 16),
+		},
+		wavChunk{
+			id:   [4]byte{'d', 'a', 't', 'a'},
+			data: pcmData,
+		},
+	)
+
+	d, err := wav.NewDecoder(&seekStartOnlyReader{
+		rs: bytes.NewReader(raw),
+	})
+	if err != nil {
+		t.Fatalf("NewDecoder failed: %v", err)
+	}
+
+	frame, err := d.NextFrame()
+	if err != nil {
+		t.Fatalf("NextFrame(1) failed: %v", err)
+	}
+	if len(frame.Samples) != 2 || frame.Samples[0] != 0 || frame.Samples[1] != 0.5 {
+		t.Errorf("first pass Samples = %v, want [0 0.5]", frame.Samples)
+	}
+	if _, err := d.NextFrame(); !errors.Is(err, io.EOF) {
+		t.Errorf("NextFrame(2) err = %v, want io.EOF", err)
+	}
+
+	if err := d.Seek(0); err != nil {
+		t.Fatalf("Seek(0) failed: %v", err)
+	}
+	frame, err = d.NextFrame()
+	if err != nil {
+		t.Fatalf("NextFrame after Seek(0) failed: %v", err)
+	}
+	if len(frame.Samples) != 2 || frame.Samples[0] != 0 || frame.Samples[1] != 0.5 {
+		t.Errorf("second pass Samples = %v, want [0 0.5]", frame.Samples)
+	}
+}
+
+func TestExtensibleCBSizeOutOfBounds(t *testing.T) {
+	subformatPCM := [16]byte{
+		0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+		0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
+	}
+	fmtChunk := buildExtensibleFmtChunk(1, 48000, 24, 24, subformatPCM)
+	binary.LittleEndian.PutUint16(fmtChunk[16:18], 24) // 18 + 24 > 40
+
+	raw := buildWAV(
+		wavChunk{
+			id:   [4]byte{'f', 'm', 't', ' '},
+			data: fmtChunk,
+		},
+		wavChunk{
+			id:   [4]byte{'d', 'a', 't', 'a'},
+			data: []byte{0x00, 0x00, 0x40},
+		},
+	)
+	if _, err := wav.NewDecoder(bytes.NewReader(raw)); err == nil {
+		t.Errorf("NewDecoder succeeded with out-of-bounds cbSize, want error")
+	}
+}

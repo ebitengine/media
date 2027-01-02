@@ -28,6 +28,13 @@ type Reader struct {
 	pad      int64
 }
 
+// IsPlaceholderSize reports whether size is a streaming-writer placeholder for an unknown chunk length.
+func IsPlaceholderSize(size uint32) bool {
+	// Standard RIFF does not define placeholder sizes, but piped or interrupted
+	// writers commonly leave RIFF or data chunk sizes as 0 or 0xffffffff.
+	return size == 0 || size == 0xffffffff
+}
+
 // NewReader validates the 12-byte RIFF header from r and returns a Reader positioned at the first subchunk.
 func NewReader(r io.Reader) (*Reader, error) {
 	if r == nil {
@@ -44,7 +51,7 @@ func NewReader(r io.Reader) (*Reader, error) {
 		return nil, fmt.Errorf("riff: invalid header %q", hdr[0:4])
 	}
 	size := binary.LittleEndian.Uint32(hdr[4:8])
-	if size < 4 {
+	if !IsPlaceholderSize(size) && size < 4 {
 		return nil, fmt.Errorf("riff: invalid chunk size %d", size)
 	}
 	var formType [4]byte
@@ -80,10 +87,11 @@ func (r *Reader) Next() (Chunk, error) {
 		}
 	}
 
+	hasRIFFEnd := !IsPlaceholderSize(r.size)
 	riffEnd := 8 + int64(r.size)
 	if r.pad > 0 {
 		r.pad = 0
-		if r.pos < riffEnd {
+		if !hasRIFFEnd || r.pos < riffEnd {
 			var b [1]byte
 			n, err := io.ReadFull(r.r, b[:])
 			r.pos += int64(n)
@@ -96,11 +104,13 @@ func (r *Reader) Next() (Chunk, error) {
 		}
 	}
 
-	if r.pos >= riffEnd {
-		return Chunk{}, io.EOF
-	}
-	if riffEnd-r.pos < 8 {
-		return Chunk{}, io.ErrUnexpectedEOF
+	if hasRIFFEnd {
+		if r.pos >= riffEnd {
+			return Chunk{}, io.EOF
+		}
+		if riffEnd-r.pos < 8 {
+			return Chunk{}, io.ErrUnexpectedEOF
+		}
 	}
 
 	var hdr [8]byte
@@ -112,7 +122,8 @@ func (r *Reader) Next() (Chunk, error) {
 	var id [4]byte
 	copy(id[:], hdr[0:4])
 	size := binary.LittleEndian.Uint32(hdr[4:8])
-	if int64(size) > riffEnd-r.pos {
+	isDataPlaceholder := id == [4]byte{'d', 'a', 't', 'a'} && IsPlaceholderSize(size)
+	if hasRIFFEnd && !isDataPlaceholder && int64(size) > riffEnd-r.pos {
 		return Chunk{}, io.ErrUnexpectedEOF
 	}
 	r.chunkRem = int64(size)
@@ -124,25 +135,22 @@ func (r *Reader) Next() (Chunk, error) {
 }
 
 func (r *Reader) skip(n int64) error {
-	if rs, ok := r.r.(io.ReadSeeker); ok {
-		if n > 1 {
-			if _, err := rs.Seek(n-1, io.SeekCurrent); err != nil {
-				return err
-			}
+	if rs, ok := r.r.(io.ReadSeeker); ok && n > 1 {
+		if _, err := rs.Seek(n-1, io.SeekCurrent); err == nil {
 			r.pos += n - 1
 			r.chunkRem -= n - 1
-		}
-		var b [1]byte
-		readN, err := io.ReadFull(r.r, b[:])
-		r.pos += int64(readN)
-		r.chunkRem -= int64(readN)
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return io.ErrUnexpectedEOF
+			var b [1]byte
+			readN, err := io.ReadFull(r.r, b[:])
+			r.pos += int64(readN)
+			r.chunkRem -= int64(readN)
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					return io.ErrUnexpectedEOF
+				}
+				return err
 			}
-			return err
+			return nil
 		}
-		return nil
 	}
 
 	written, err := io.CopyN(io.Discard, r.r, n)
