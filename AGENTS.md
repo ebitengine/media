@@ -12,8 +12,8 @@
 ## Package Structure
 
 - `media` (root): Minimal public API with `Decoder` interface, `DecoderOptions`, `StreamInfo`, `Frame`, `MediaType`, `Codec` (`CodecPCM`, `CodecVorbis`, `CodecOpus`, `CodecVP8`, `CodecUnknown`), sentinel errors (`ErrFormat`, `ErrSeekNotSupported`), format registry (`RegisterFormat`), and entry point (`NewDecoder`). Must have zero imports of subpackages.
-- `media/<format>`: Format decoder packages (`wav`, `ogg`, and planned `webm`). Register via `media.RegisterFormat` in `init()` and expose `NewDecoder(r io.Reader, opts *media.DecoderOptions) (media.Decoder, error)`.
-- `media/internal/<pkg>`: Shared internal container parsers and codec decoders (`internal/riff`, `internal/pcm`, `internal/ogg`, `internal/vorbis`, `internal/opus`, and planned `internal/ebml`, `internal/vp8`).
+- `media/<format>`: Format decoder packages (`wav`, `ogg`, `webm`). Register via `media.RegisterFormat` in `init()` and expose `NewDecoder(r io.Reader, opts *media.DecoderOptions) (media.Decoder, error)`.
+- `media/internal/<pkg>`: Shared internal container parsers and codec decoders (`internal/riff`, `internal/pcm`, `internal/ogg`, `internal/vorbis`, `internal/opus`, `internal/ebml`, `internal/vp8`).
 
 ## Architecture & Design Decisions
 
