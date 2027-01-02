@@ -15,7 +15,10 @@ import (
 	"github.com/ebitengine/media/internal/vorbis"
 )
 
-const opusPreRoll = 3840 // 80 ms at 48 kHz (RFC 7845 Section 4.6)
+const (
+	opusSampleRate = 48000
+	opusPreRoll    = 3840 // 80 ms at 48 kHz (RFC 7845 Section 4.6)
+)
 
 func init() {
 	media.RegisterFormat("ogg", "OggS", NewDecoder)
@@ -39,10 +42,11 @@ type decoder struct {
 	rawPos          int64
 	pendingTrim     int64
 	eof             bool
+	disabled        bool
 }
 
 // NewDecoder returns a media.Decoder for an Ogg stream.
-func NewDecoder(r io.Reader) (media.Decoder, error) {
+func NewDecoder(r io.Reader, opts *media.DecoderOptions) (media.Decoder, error) {
 	if r == nil {
 		return nil, errors.New("ogg: nil reader")
 	}
@@ -66,9 +70,9 @@ func NewDecoder(r io.Reader) (media.Decoder, error) {
 
 	switch {
 	case isVorbisIDHeader(bosPkt.Data):
-		return newVorbisDecoder(oggReader, bosPkt, seekable)
+		return newVorbisDecoder(oggReader, bosPkt, seekable, opts)
 	case isOpusIDHeader(bosPkt.Data):
-		return newOpusDecoder(oggReader, bosPkt, seekable)
+		return newOpusDecoder(oggReader, bosPkt, seekable, opts)
 	default:
 		return nil, errors.New("ogg: unsupported codec in beginning-of-stream packet")
 	}
@@ -82,7 +86,7 @@ func isOpusIDHeader(pkt []byte) bool {
 	return len(pkt) >= 8 && string(pkt[:8]) == "OpusHead"
 }
 
-func newVorbisDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, seekable bool) (*decoder, error) {
+func newVorbisDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, seekable bool, opts *media.DecoderOptions) (*decoder, error) {
 	if bosPkt.EOS {
 		return nil, errors.New("ogg: unexpected end of stream in vorbis identification header")
 	}
@@ -129,18 +133,29 @@ func newVorbisDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, 
 		}
 	}
 
+	stream := media.StreamInfo{
+		Index:      0,
+		Type:       media.MediaTypeAudio,
+		Codec:      media.CodecVorbis,
+		Duration:   duration,
+		SampleRate: vorbisDec.SampleRate(),
+		Channels:   vorbisDec.Channels(),
+		Samples:    samples,
+	}
+
+	if opts != nil && opts.StreamEnabled != nil && !opts.StreamEnabled(stream) {
+		return &decoder{
+			stream:   stream,
+			seekable: seekable,
+			eof:      true,
+			disabled: true,
+		}, nil
+	}
+
 	return &decoder{
-		oggReader: oggReader,
-		codec:     vorbisDec,
-		stream: media.StreamInfo{
-			Index:      0,
-			Type:       media.MediaTypeAudio,
-			Codec:      media.CodecVorbis,
-			Duration:   duration,
-			SampleRate: vorbisDec.SampleRate(),
-			Channels:   vorbisDec.Channels(),
-			Samples:    samples,
-		},
+		oggReader:       oggReader,
+		codec:           vorbisDec,
+		stream:          stream,
 		serial:          serial,
 		seekable:        seekable,
 		dataStartOffset: dataStartOffset,
@@ -149,7 +164,7 @@ func newVorbisDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, 
 	}, nil
 }
 
-func newOpusDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, seekable bool) (*decoder, error) {
+func newOpusDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, seekable bool, opts *media.DecoderOptions) (*decoder, error) {
 	if bosPkt.EOS {
 		return nil, errors.New("ogg: unexpected end of stream in opus identification header")
 	}
@@ -165,11 +180,6 @@ func newOpusDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, se
 		return nil, fmt.Errorf("ogg: reading opus tags header: %w", err)
 	}
 	if err := opus.ValidateTags(tagsPkt.Data); err != nil {
-		return nil, err
-	}
-
-	opusDec, err := opus.NewDecoderFromHead(head)
-	if err != nil {
 		return nil, err
 	}
 
@@ -189,22 +199,38 @@ func newOpusDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, se
 		if lastGranule >= 0 {
 			totalGranules = lastGranule
 			samples = max(int64(0), lastGranule-preSkip)
-			duration = samplesToDuration(samples, opusDec.SampleRate())
+			duration = samplesToDuration(samples, opusSampleRate)
 		}
 	}
 
+	stream := media.StreamInfo{
+		Index:      0,
+		Type:       media.MediaTypeAudio,
+		Codec:      media.CodecOpus,
+		Duration:   duration,
+		SampleRate: opusSampleRate,
+		Channels:   head.Channels,
+		Samples:    samples,
+	}
+
+	if opts != nil && opts.StreamEnabled != nil && !opts.StreamEnabled(stream) {
+		return &decoder{
+			stream:   stream,
+			seekable: seekable,
+			eof:      true,
+			disabled: true,
+		}, nil
+	}
+
+	opusDec, err := opus.NewDecoderFromHead(head)
+	if err != nil {
+		return nil, err
+	}
+
 	return &decoder{
-		oggReader: oggReader,
-		codec:     opusDec,
-		stream: media.StreamInfo{
-			Index:      0,
-			Type:       media.MediaTypeAudio,
-			Codec:      media.CodecOpus,
-			Duration:   duration,
-			SampleRate: opusDec.SampleRate(),
-			Channels:   opusDec.Channels(),
-			Samples:    samples,
-		},
+		oggReader:       oggReader,
+		codec:           opusDec,
+		stream:          stream,
 		serial:          serial,
 		seekable:        seekable,
 		dataStartOffset: dataStartOffset,
@@ -330,6 +356,9 @@ func (d *decoder) NextFrame() (media.Frame, error) {
 func (d *decoder) Seek(ts time.Duration) error {
 	if !d.seekable {
 		return media.ErrSeekNotSupported
+	}
+	if d.disabled {
+		return nil
 	}
 
 	var targetPlayable int64

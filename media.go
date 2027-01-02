@@ -36,6 +36,7 @@ const (
 	CodecPCM     Codec = "pcm"
 	CodecVorbis  Codec = "vorbis"
 	CodecOpus    Codec = "opus"
+	CodecVP8     Codec = "vp8"
 )
 
 // StreamInfo describes a single stream within a container.
@@ -73,7 +74,8 @@ type Frame struct {
 	PTS time.Duration
 
 	// Samples holds interleaved audio samples converted to float32 and normalized to [-1.0, 1.0].
-	// It is valid only until the next NextFrame or Seek call.
+	// It is valid only until the next NextFrame call that returns a frame with the same StreamIndex,
+	// or until Seek is called.
 	Samples []float32
 	// SampleRate is the audio sampling rate in Hz, or 0 for non-audio frames.
 	SampleRate int
@@ -81,21 +83,41 @@ type Frame struct {
 	Channels int
 
 	// Image is the decoded video frame image, or nil for non-video frames.
-	// Its pixel data is valid only until the next NextFrame or Seek call.
+	// Its pixel data is valid only until the next NextFrame call that returns a frame with the same StreamIndex,
+	// or until Seek is called.
 	Image image.Image
+}
+
+// DecoderOptions configures a Decoder created by NewDecoder or a format package's NewDecoder.
+type DecoderOptions struct {
+	// StreamEnabled reports whether the given stream should be decoded.
+	// If nil, all supported streams are decoded.
+	// Streams for which StreamEnabled returns false, as well as streams with unsupported
+	// codecs (CodecUnknown), are still reported by Decoder.Streams but are not decoded.
+	StreamEnabled func(StreamInfo) bool
 }
 
 // Decoder decodes media streams into audio and video frames.
 type Decoder interface {
+	// Streams returns metadata for all streams in the container.
+	// The returned slice is a copy safe for callers to mutate.
 	Streams() []StreamInfo
+
+	// NextFrame decodes and returns the next frame from any enabled stream.
+	// It returns io.EOF when no more frames remain.
 	NextFrame() (Frame, error)
+
+	// Seek positions the decoder at ts.
+	// For audio-only decoders, Seek positions sample-accurately at ts.
+	// For containers with keyframe-based video streams, Seek positions at the nearest
+	// keyframe at or before ts (PTS <= ts) and resumes decoding from there.
 	Seek(ts time.Duration) error
 }
 
 type formatEntry struct {
 	name  string
 	magic string
-	open  func(io.Reader) (Decoder, error)
+	open  func(io.Reader, *DecoderOptions) (Decoder, error)
 }
 
 var (
@@ -105,7 +127,7 @@ var (
 
 // RegisterFormat registers a media format for use by NewDecoder.
 // A '?' byte in magic matches any single byte.
-func RegisterFormat(name, magic string, open func(io.Reader) (Decoder, error)) {
+func RegisterFormat(name, magic string, open func(io.Reader, *DecoderOptions) (Decoder, error)) {
 	formatsMu.Lock()
 	defer formatsMu.Unlock()
 	formats = append(formats, formatEntry{
@@ -166,7 +188,8 @@ func readPeek(r io.Reader, buf []byte) (int, error) {
 
 // NewDecoder sniffs r to identify a registered format and returns a Decoder and format name.
 // If r implements io.ReadSeeker, seekability is preserved for the returned Decoder.
-func NewDecoder(r io.Reader) (Decoder, string, error) {
+// If opts is nil, all supported streams are decoded.
+func NewDecoder(r io.Reader, opts *DecoderOptions) (Decoder, string, error) {
 	if r == nil {
 		return nil, "", errors.New("media: nil reader")
 	}
@@ -193,7 +216,7 @@ func NewDecoder(r io.Reader) (Decoder, string, error) {
 		if !matched {
 			return nil, "", ErrFormat
 		}
-		d, err := entry.open(rs)
+		d, err := entry.open(rs, opts)
 		if err != nil {
 			return nil, "", err
 		}
@@ -208,7 +231,7 @@ func NewDecoder(r io.Reader) (Decoder, string, error) {
 	if !matched {
 		return nil, "", ErrFormat
 	}
-	d, err := entry.open(io.MultiReader(bytes.NewReader(buf[:n]), r))
+	d, err := entry.open(io.MultiReader(bytes.NewReader(buf[:n]), r), opts)
 	if err != nil {
 		return nil, "", err
 	}

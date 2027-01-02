@@ -114,7 +114,7 @@ func TestUnknownAndOddChunks(t *testing.T) {
 		},
 	)
 
-	d, err := wav.NewDecoder(bytes.NewReader(raw))
+	d, err := wav.NewDecoder(bytes.NewReader(raw), nil)
 	if err != nil {
 		t.Fatalf("NewDecoder failed: %v", err)
 	}
@@ -179,7 +179,7 @@ func TestSeekBehavior(t *testing.T) {
 		},
 	)
 
-	d, err := wav.NewDecoder(bytes.NewReader(raw))
+	d, err := wav.NewDecoder(bytes.NewReader(raw), nil)
 	if err != nil {
 		t.Fatalf("NewDecoder failed: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestNonSeekableReader(t *testing.T) {
 
 	d, err := wav.NewDecoder(readerOnly{
 		r: bytes.NewReader(raw),
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("NewDecoder failed: %v", err)
 	}
@@ -284,7 +284,7 @@ func TestSeekRoundTrip44100(t *testing.T) {
 		},
 	)
 
-	d, err := wav.NewDecoder(bytes.NewReader(raw))
+	d, err := wav.NewDecoder(bytes.NewReader(raw), nil)
 	if err != nil {
 		t.Fatalf("NewDecoder failed: %v", err)
 	}
@@ -365,7 +365,7 @@ func TestDataBeforeFmt(t *testing.T) {
 	)
 
 	// Seekable reader succeeds
-	d, err := wav.NewDecoder(bytes.NewReader(raw))
+	d, err := wav.NewDecoder(bytes.NewReader(raw), nil)
 	if err != nil {
 		t.Fatalf("NewDecoder(seekable) failed: %v", err)
 	}
@@ -380,7 +380,7 @@ func TestDataBeforeFmt(t *testing.T) {
 	// Non-seekable reader fails
 	if _, err := wav.NewDecoder(readerOnly{
 		r: bytes.NewReader(raw),
-	}); err == nil {
+	}, nil); err == nil {
 		t.Errorf("NewDecoder(non-seekable, data before fmt) succeeded, want error")
 	}
 }
@@ -477,7 +477,7 @@ func TestMalformedAndTruncated(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := wav.NewDecoder(bytes.NewReader(tc.raw)); err == nil {
+			if _, err := wav.NewDecoder(bytes.NewReader(tc.raw), nil); err == nil {
 				t.Errorf("NewDecoder(%s) succeeded, want error", tc.name)
 			}
 		})
@@ -496,7 +496,7 @@ func TestMalformedAndTruncated(t *testing.T) {
 		)
 		// Chop off the last 10 bytes of the data payload.
 		truncated := raw[:len(raw)-10]
-		d, err := wav.NewDecoder(bytes.NewReader(truncated))
+		d, err := wav.NewDecoder(bytes.NewReader(truncated), nil)
 		if err != nil {
 			t.Fatalf("NewDecoder failed: %v", err)
 		}
@@ -546,7 +546,7 @@ func TestExtensibleValidBitsPerSample(t *testing.T) {
 					data: []byte{0x00, 0x00, 0x40}, // +0.5
 				},
 			)
-			d, err := wav.NewDecoder(bytes.NewReader(raw))
+			d, err := wav.NewDecoder(bytes.NewReader(raw), nil)
 			if tc.wantErr {
 				if err == nil {
 					t.Errorf("NewDecoder succeeded, want error")
@@ -581,7 +581,7 @@ func TestTrailingJunkAfterRIFF(t *testing.T) {
 	)
 	raw = append(raw, []byte("ID3\x03\x00\x00\x00\x00\x00\x00trailing")...)
 
-	d, err := wav.NewDecoder(bytes.NewReader(raw))
+	d, err := wav.NewDecoder(bytes.NewReader(raw), nil)
 	if err != nil {
 		t.Fatalf("NewDecoder failed: %v", err)
 	}
@@ -611,7 +611,7 @@ func TestNextFrameAllocs(t *testing.T) {
 		},
 	)
 
-	d, err := wav.NewDecoder(bytes.NewReader(raw))
+	d, err := wav.NewDecoder(bytes.NewReader(raw), nil)
 	if err != nil {
 		t.Fatalf("NewDecoder failed: %v", err)
 	}
@@ -742,7 +742,7 @@ func TestPlaceholderDataSize(t *testing.T) {
 	for _, tc := range placeholderCases {
 		t.Run("seekable/"+tc.name, func(t *testing.T) {
 			raw := buildStreamingWAV(tc.riffSize, tc.dataSize, fmtChunk, fullPCM)
-			d, err := wav.NewDecoder(bytes.NewReader(raw))
+			d, err := wav.NewDecoder(bytes.NewReader(raw), nil)
 			if err != nil {
 				t.Fatalf("NewDecoder failed: %v", err)
 			}
@@ -787,7 +787,7 @@ func TestPlaceholderDataSize(t *testing.T) {
 			raw := buildStreamingWAV(tc.riffSize, tc.dataSize, fmtChunk, pcmWithPartial)
 			d, err := wav.NewDecoder(oneByteReader{
 				r: bytes.NewReader(raw),
-			})
+			}, nil)
 			if err != nil {
 				t.Fatalf("NewDecoder failed: %v", err)
 			}
@@ -824,7 +824,7 @@ func TestPlaceholderDataSize(t *testing.T) {
 			raw := buildStreamingWAV(tc.riffSize, tc.dataSize, fmtChunk, fullPCM)
 			d, err := wav.NewDecoder(failingSeeker{
 				r: bytes.NewReader(raw),
-			})
+			}, nil)
 			if err != nil {
 				t.Fatalf("NewDecoder failed: %v", err)
 			}
@@ -861,7 +861,7 @@ func TestPlaceholderDataSize(t *testing.T) {
 			},
 		}
 
-		d, err := wav.NewDecoder(io.MultiReader(bytes.NewReader(header), sr))
+		d, err := wav.NewDecoder(io.MultiReader(bytes.NewReader(header), sr), nil)
 		if err != nil {
 			t.Fatalf("NewDecoder failed: %v", err)
 		}
@@ -911,7 +911,7 @@ func TestSeekStartOnlyReader(t *testing.T) {
 
 	d, err := wav.NewDecoder(&seekStartOnlyReader{
 		rs: bytes.NewReader(raw),
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("NewDecoder failed: %v", err)
 	}
@@ -957,7 +957,7 @@ func TestExtensibleCBSizeOutOfBounds(t *testing.T) {
 			data: []byte{0x00, 0x00, 0x40},
 		},
 	)
-	if _, err := wav.NewDecoder(bytes.NewReader(raw)); err == nil {
+	if _, err := wav.NewDecoder(bytes.NewReader(raw), nil); err == nil {
 		t.Errorf("NewDecoder succeeded with out-of-bounds cbSize, want error")
 	}
 }
@@ -974,7 +974,7 @@ func TestEmptyWAV(t *testing.T) {
 		},
 	)
 
-	d, err := wav.NewDecoder(bytes.NewReader(raw))
+	d, err := wav.NewDecoder(bytes.NewReader(raw), nil)
 	if err != nil {
 		t.Fatalf("NewDecoder failed: %v", err)
 	}
@@ -988,4 +988,104 @@ func TestEmptyWAV(t *testing.T) {
 	if _, err := d.NextFrame(); !errors.Is(err, io.EOF) {
 		t.Errorf("NextFrame err = %v, want io.EOF", err)
 	}
+}
+
+func TestDecoderOptionsStreamEnabled(t *testing.T) {
+	pcmData := []byte{0x00, 0x00, 0x00, 0x40}
+	raw := buildWAV(
+		wavChunk{
+			id:   [4]byte{'f', 'm', 't', ' '},
+			data: buildFmtChunk(1, 2, 8000, 16),
+		},
+		wavChunk{
+			id:   [4]byte{'d', 'a', 't', 'a'},
+			data: pcmData,
+		},
+	)
+
+	t.Run("enabled", func(t *testing.T) {
+		var seen []media.StreamInfo
+		d, err := wav.NewDecoder(bytes.NewReader(raw), &media.DecoderOptions{
+			StreamEnabled: func(info media.StreamInfo) bool {
+				seen = append(seen, info)
+				return true
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewDecoder failed: %v", err)
+		}
+		if len(seen) != 1 {
+			t.Fatalf("StreamEnabled called %d times, want 1", len(seen))
+		}
+		wantInfo := media.StreamInfo{
+			Index:      0,
+			Type:       media.MediaTypeAudio,
+			Codec:      media.CodecPCM,
+			Duration:   framesToDuration(1, 8000),
+			SampleRate: 8000,
+			Channels:   2,
+			Samples:    1,
+		}
+		if seen[0] != wantInfo {
+			t.Errorf("StreamEnabled received %+v, want %+v", seen[0], wantInfo)
+		}
+		frame, err := d.NextFrame()
+		if err != nil {
+			t.Fatalf("NextFrame failed: %v", err)
+		}
+		if len(frame.Samples) != 2 || frame.Samples[0] != 0 || frame.Samples[1] != 0.5 {
+			t.Errorf("Samples = %v, want [0 0.5]", frame.Samples)
+		}
+	})
+
+	t.Run("disabled seekable", func(t *testing.T) {
+		var seen []media.StreamInfo
+		d, err := wav.NewDecoder(bytes.NewReader(raw), &media.DecoderOptions{
+			StreamEnabled: func(info media.StreamInfo) bool {
+				seen = append(seen, info)
+				return false
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewDecoder failed: %v", err)
+		}
+		if len(seen) != 1 {
+			t.Fatalf("StreamEnabled called %d times, want 1", len(seen))
+		}
+		streams := d.Streams()
+		if len(streams) != 1 || streams[0] != seen[0] {
+			t.Errorf("Streams() = %+v, want [%+v]", streams, seen[0])
+		}
+		if _, err := d.NextFrame(); !errors.Is(err, io.EOF) {
+			t.Errorf("NextFrame err = %v, want io.EOF", err)
+		}
+		if err := d.Seek(0); err != nil {
+			t.Errorf("Seek(0) err = %v, want nil", err)
+		}
+		if _, err := d.NextFrame(); !errors.Is(err, io.EOF) {
+			t.Errorf("NextFrame after Seek err = %v, want io.EOF", err)
+		}
+	})
+
+	t.Run("disabled non-seekable", func(t *testing.T) {
+		d, err := wav.NewDecoder(readerOnly{
+			r: bytes.NewReader(raw),
+		}, &media.DecoderOptions{
+			StreamEnabled: func(media.StreamInfo) bool {
+				return false
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewDecoder failed: %v", err)
+		}
+		if len(d.Streams()) != 1 {
+			t.Fatalf("len(Streams) = %d, want 1", len(d.Streams()))
+		}
+		if err := d.Seek(0); !errors.Is(err, media.ErrSeekNotSupported) {
+			t.Errorf("Seek err = %v, want media.ErrSeekNotSupported", err)
+		}
+		if _, err := d.NextFrame(); !errors.Is(err, io.EOF) {
+			t.Errorf("NextFrame err = %v, want io.EOF", err)
+		}
+	})
 }

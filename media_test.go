@@ -244,7 +244,7 @@ func TestWAVIntegrationAllFormats(t *testing.T) {
 				encodeSamples(wantSamples, tc.encoding),
 			)
 
-			dec, format, err := media.NewDecoder(bytes.NewReader(raw))
+			dec, format, err := media.NewDecoder(bytes.NewReader(raw), nil)
 			if err != nil {
 				t.Fatalf("NewDecoder failed: %v", err)
 			}
@@ -323,7 +323,7 @@ func TestNewDecoderPreservesSeekabilityAndNonSeekable(t *testing.T) {
 			t.Fatalf("initial Seek failed: %v", err)
 		}
 
-		dec, format, err := media.NewDecoder(rs)
+		dec, format, err := media.NewDecoder(rs, nil)
 		if err != nil {
 			t.Fatalf("NewDecoder failed: %v", err)
 		}
@@ -349,7 +349,7 @@ func TestNewDecoderPreservesSeekabilityAndNonSeekable(t *testing.T) {
 	t.Run("pure io.Reader", func(t *testing.T) {
 		dec, format, err := media.NewDecoder(readerOnly{
 			r: bytes.NewReader(raw),
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("NewDecoder failed: %v", err)
 		}
@@ -405,7 +405,7 @@ func TestOggEndToEnd(t *testing.T) {
 					t.Fatalf("initial Seek failed: %v", err)
 				}
 
-				dec, format, err := media.NewDecoder(rs)
+				dec, format, err := media.NewDecoder(rs, nil)
 				if err != nil {
 					t.Fatalf("NewDecoder failed: %v", err)
 				}
@@ -448,7 +448,7 @@ func TestOggEndToEnd(t *testing.T) {
 			t.Run("pure io.Reader", func(t *testing.T) {
 				dec, format, err := media.NewDecoder(readerOnly{
 					r: bytes.NewReader(raw),
-				})
+				}, nil)
 				if err != nil {
 					t.Fatalf("NewDecoder failed: %v", err)
 				}
@@ -480,10 +480,10 @@ func TestOggEndToEnd(t *testing.T) {
 }
 
 func TestRegistryErrorsAndConcurrency(t *testing.T) {
-	if _, _, err := media.NewDecoder(nil); err == nil {
-		t.Errorf("NewDecoder(nil) succeeded, want error")
+	if _, _, err := media.NewDecoder(nil, nil); err == nil {
+		t.Errorf("NewDecoder(nil, nil) succeeded, want error")
 	}
-	if _, _, err := media.NewDecoder(bytes.NewReader([]byte("not a valid container"))); !errors.Is(err, media.ErrFormat) {
+	if _, _, err := media.NewDecoder(bytes.NewReader([]byte("not a valid container")), nil); !errors.Is(err, media.ErrFormat) {
 		t.Errorf("NewDecoder(invalid) err = %v, want media.ErrFormat", err)
 	}
 
@@ -492,9 +492,136 @@ func TestRegistryErrorsAndConcurrency(t *testing.T) {
 	for range 4 {
 		wg.Go(func() {
 			for range 20 {
-				_, _, _ = media.NewDecoder(bytes.NewReader([]byte("xxxx")))
+				_, _, _ = media.NewDecoder(bytes.NewReader([]byte("xxxx")), nil)
 			}
 		})
 	}
 	wg.Wait()
+}
+
+func TestCodecVP8(t *testing.T) {
+	if media.CodecVP8 != "vp8" {
+		t.Errorf("CodecVP8 = %q, want %q", media.CodecVP8, "vp8")
+	}
+}
+
+func TestDecoderOptionsStreamEnabled(t *testing.T) {
+	wavRaw := buildTestWAV(3, nil, 1000, 1, 32, encodeSamples(generateWaveform(100, 1), encF32LE))
+	oggRaw, err := os.ReadFile(filepath.Join("ogg", "testdata", "mono.ogg"))
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+
+	tests := []struct {
+		name           string
+		raw            []byte
+		wantFormat     string
+		wantCodec      media.Codec
+		wantSampleRate int
+		wantChannels   int
+	}{
+		{
+			name:           "wav",
+			raw:            wavRaw,
+			wantFormat:     "wav",
+			wantCodec:      media.CodecPCM,
+			wantSampleRate: 1000,
+			wantChannels:   1,
+		},
+		{
+			name:           "ogg",
+			raw:            oggRaw,
+			wantFormat:     "ogg",
+			wantCodec:      media.CodecVorbis,
+			wantSampleRate: 44100,
+			wantChannels:   1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Run("enabled", func(t *testing.T) {
+				var seen []media.StreamInfo
+				dec, format, err := media.NewDecoder(bytes.NewReader(tc.raw), &media.DecoderOptions{
+					StreamEnabled: func(info media.StreamInfo) bool {
+						seen = append(seen, info)
+						return true
+					},
+				})
+				if err != nil {
+					t.Fatalf("NewDecoder failed: %v", err)
+				}
+				if format != tc.wantFormat {
+					t.Errorf("format = %q, want %q", format, tc.wantFormat)
+				}
+				if len(seen) != 1 {
+					t.Fatalf("StreamEnabled called %d times, want 1", len(seen))
+				}
+				if seen[0].Index != 0 || seen[0].Type != media.MediaTypeAudio || seen[0].Codec != tc.wantCodec || seen[0].SampleRate != tc.wantSampleRate || seen[0].Channels != tc.wantChannels {
+					t.Errorf("StreamEnabled received %+v", seen[0])
+				}
+				frame, err := dec.NextFrame()
+				if err != nil {
+					t.Fatalf("NextFrame failed: %v", err)
+				}
+				if len(frame.Samples) == 0 {
+					t.Errorf("expected non-empty samples")
+				}
+			})
+
+			t.Run("disabled seekable", func(t *testing.T) {
+				var seen []media.StreamInfo
+				dec, format, err := media.NewDecoder(bytes.NewReader(tc.raw), &media.DecoderOptions{
+					StreamEnabled: func(info media.StreamInfo) bool {
+						seen = append(seen, info)
+						return false
+					},
+				})
+				if err != nil {
+					t.Fatalf("NewDecoder failed: %v", err)
+				}
+				if format != tc.wantFormat {
+					t.Errorf("format = %q, want %q", format, tc.wantFormat)
+				}
+				if len(seen) != 1 {
+					t.Fatalf("StreamEnabled called %d times, want 1", len(seen))
+				}
+				streams := dec.Streams()
+				if len(streams) != 1 || streams[0] != seen[0] {
+					t.Errorf("Streams() = %+v, want [%+v]", streams, seen[0])
+				}
+				if _, err := dec.NextFrame(); !errors.Is(err, io.EOF) {
+					t.Errorf("NextFrame err = %v, want io.EOF", err)
+				}
+				if err := dec.Seek(0); err != nil {
+					t.Errorf("Seek(0) err = %v, want nil", err)
+				}
+				if _, err := dec.NextFrame(); !errors.Is(err, io.EOF) {
+					t.Errorf("NextFrame after Seek err = %v, want io.EOF", err)
+				}
+			})
+
+			t.Run("disabled non-seekable", func(t *testing.T) {
+				dec, _, err := media.NewDecoder(readerOnly{
+					r: bytes.NewReader(tc.raw),
+				}, &media.DecoderOptions{
+					StreamEnabled: func(media.StreamInfo) bool {
+						return false
+					},
+				})
+				if err != nil {
+					t.Fatalf("NewDecoder failed: %v", err)
+				}
+				if len(dec.Streams()) != 1 {
+					t.Fatalf("len(Streams) = %d, want 1", len(dec.Streams()))
+				}
+				if err := dec.Seek(0); !errors.Is(err, media.ErrSeekNotSupported) {
+					t.Errorf("Seek err = %v, want media.ErrSeekNotSupported", err)
+				}
+				if _, err := dec.NextFrame(); !errors.Is(err, io.EOF) {
+					t.Errorf("NextFrame err = %v, want io.EOF", err)
+				}
+			})
+		})
+	}
 }

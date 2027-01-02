@@ -69,7 +69,7 @@ func TestFFmpegDiff(t *testing.T) {
 			}
 			defer f.Close()
 
-			d, err := wav.NewDecoder(f)
+			d, err := wav.NewDecoder(f, nil)
 			if err != nil {
 				t.Fatalf("NewDecoder failed: %v", err)
 			}

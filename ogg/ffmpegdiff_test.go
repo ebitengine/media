@@ -84,7 +84,7 @@ func TestFFmpegDiff(t *testing.T) {
 			}
 			defer f.Close()
 
-			d, err := ogg.NewDecoder(f)
+			d, err := ogg.NewDecoder(f, nil)
 			if err != nil {
 				t.Fatalf("NewDecoder failed: %v", err)
 			}

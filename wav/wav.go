@@ -56,10 +56,11 @@ type decoder struct {
 	pendingLen  int
 	pendingErr  error
 	eof         bool
+	disabled    bool
 }
 
 // NewDecoder returns a media.Decoder for a WAV stream.
-func NewDecoder(r io.Reader) (media.Decoder, error) {
+func NewDecoder(r io.Reader, opts *media.DecoderOptions) (media.Decoder, error) {
 	if r == nil {
 		return nil, errors.New("wav: nil reader")
 	}
@@ -166,11 +167,6 @@ func NewDecoder(r io.Reader) (media.Decoder, error) {
 		}
 	}
 
-	pcmDec, err := pcm.NewDecoder(pcmFormat, channels)
-	if err != nil {
-		return nil, err
-	}
-
 	var totalFrames int64
 	samples := int64(-1)
 	duration := time.Duration(-1)
@@ -187,6 +183,19 @@ func NewDecoder(r io.Reader) (media.Decoder, error) {
 		SampleRate: sampleRate,
 		Channels:   channels,
 		Samples:    samples,
+	}
+
+	if opts != nil && opts.StreamEnabled != nil && !opts.StreamEnabled(stream) {
+		return &decoder{
+			rs:       rs,
+			stream:   stream,
+			disabled: true,
+		}, nil
+	}
+
+	pcmDec, err := pcm.NewDecoder(pcmFormat, channels)
+	if err != nil {
+		return nil, err
 	}
 
 	return &decoder{
@@ -309,6 +318,9 @@ func (d *decoder) Streams() []media.StreamInfo {
 }
 
 func (d *decoder) NextFrame() (media.Frame, error) {
+	if d.disabled {
+		return media.Frame{}, io.EOF
+	}
 	if d.dataSize < 0 {
 		return d.nextFrameUnknownLength()
 	}
@@ -425,6 +437,9 @@ func (d *decoder) nextFrameUnknownLength() (media.Frame, error) {
 func (d *decoder) Seek(ts time.Duration) error {
 	if d.rs == nil {
 		return media.ErrSeekNotSupported
+	}
+	if d.disabled {
+		return nil
 	}
 
 	var targetFrame int64
