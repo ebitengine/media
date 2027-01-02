@@ -1,3 +1,3 @@
 module github.com/ebitengine/media
 
-go 1.27
+go 1.26
