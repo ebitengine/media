@@ -452,11 +452,11 @@ func TestOggEndToEnd(t *testing.T) {
 				if format != "ogg" {
 					t.Errorf("format = %q, want %q", format, "ogg")
 				}
-				if got := dec.Streams()[0].Duration; got != 0 {
-					t.Errorf("Duration = %v, want 0", got)
+				if got := dec.Streams()[0].Duration; got != -1 {
+					t.Errorf("Duration = %v, want -1", got)
 				}
-				if got := dec.Streams()[0].Samples; got != 0 {
-					t.Errorf("Samples = %d, want 0", got)
+				if got := dec.Streams()[0].Samples; got != -1 {
+					t.Errorf("Samples = %d, want -1", got)
 				}
 				if err := dec.Seek(0); !errors.Is(err, media.ErrSeekNotSupported) {
 					t.Errorf("Seek err = %v, want media.ErrSeekNotSupported", err)

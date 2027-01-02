@@ -311,11 +311,11 @@ func TestNonZeroInitialOffsetAndNonSeekable(t *testing.T) {
 				if err != nil {
 					t.Fatalf("NewDecoder failed: %v", err)
 				}
-				if got := d.Streams()[0].Duration; got != 0 {
-					t.Errorf("Duration = %v, want 0", got)
+				if got := d.Streams()[0].Duration; got != -1 {
+					t.Errorf("Duration = %v, want -1", got)
 				}
-				if got := d.Streams()[0].Samples; got != 0 {
-					t.Errorf("Samples = %d, want 0", got)
+				if got := d.Streams()[0].Samples; got != -1 {
+					t.Errorf("Samples = %d, want -1", got)
 				}
 				if err := d.Seek(0); !errors.Is(err, media.ErrSeekNotSupported) {
 					t.Errorf("Seek err = %v, want media.ErrSeekNotSupported", err)

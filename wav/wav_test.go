@@ -788,8 +788,8 @@ func TestPlaceholderDataSize(t *testing.T) {
 				t.Fatalf("NewDecoder failed: %v", err)
 			}
 			info := d.Streams()[0]
-			if info.Samples != 0 || info.Duration != 0 {
-				t.Errorf("StreamInfo = %+v, want Samples=0 Duration=0", info)
+			if info.Samples != -1 || info.Duration != -1 {
+				t.Errorf("StreamInfo = %+v, want Samples=-1 Duration=-1", info)
 			}
 			if err := d.Seek(0); !errors.Is(err, media.ErrSeekNotSupported) {
 				t.Errorf("Seek err = %v, want media.ErrSeekNotSupported", err)
@@ -825,8 +825,8 @@ func TestPlaceholderDataSize(t *testing.T) {
 				t.Fatalf("NewDecoder failed: %v", err)
 			}
 			info := d.Streams()[0]
-			if info.Samples != 0 || info.Duration != 0 {
-				t.Errorf("StreamInfo = %+v, want Samples=0 Duration=0", info)
+			if info.Samples != -1 || info.Duration != -1 {
+				t.Errorf("StreamInfo = %+v, want Samples=-1 Duration=-1", info)
 			}
 			if err := d.Seek(0); !errors.Is(err, media.ErrSeekNotSupported) {
 				t.Errorf("Seek err = %v, want media.ErrSeekNotSupported", err)
@@ -955,5 +955,33 @@ func TestExtensibleCBSizeOutOfBounds(t *testing.T) {
 	)
 	if _, err := wav.NewDecoder(bytes.NewReader(raw)); err == nil {
 		t.Errorf("NewDecoder succeeded with out-of-bounds cbSize, want error")
+	}
+}
+
+func TestEmptyWAV(t *testing.T) {
+	raw := buildWAV(
+		wavChunk{
+			id:   [4]byte{'f', 'm', 't', ' '},
+			data: buildFmtChunk(1, 1, 44100, 16),
+		},
+		wavChunk{
+			id:   [4]byte{'d', 'a', 't', 'a'},
+			data: nil,
+		},
+	)
+
+	d, err := wav.NewDecoder(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("NewDecoder failed: %v", err)
+	}
+	info := d.Streams()[0]
+	if info.Duration != 0 {
+		t.Errorf("Duration = %v, want 0", info.Duration)
+	}
+	if info.Samples != 0 {
+		t.Errorf("Samples = %d, want 0", info.Samples)
+	}
+	if _, err := d.NextFrame(); !errors.Is(err, io.EOF) {
+		t.Errorf("NextFrame err = %v, want io.EOF", err)
 	}
 }

@@ -34,13 +34,16 @@ type StreamInfo struct {
 	Index int
 	// Type is the media kind of the stream (audio or video).
 	Type MediaType
-	// Duration is the total duration of the stream, or 0 if unknown.
+	// Duration is the total duration of the stream, or -1 (negative) if unknown.
+	// A value of 0 represents a known zero-length stream.
 	Duration time.Duration
 	// SampleRate is the audio sampling rate in Hz, or 0 for non-audio streams.
 	SampleRate int
 	// Channels is the number of audio channels, or 0 for non-audio streams.
 	Channels int
-	// Samples is the total number of audio PCM frames (samples per channel), or 0 if unknown or for non-audio streams.
+	// Samples is the total number of audio PCM frames (samples per channel),
+	// -1 (negative) if unknown, or 0 for non-audio streams.
+	// For an audio stream, 0 represents a known zero-sample stream.
 	Samples int64
 	// Width is the video frame width in pixels, or 0 for non-video streams.
 	Width int

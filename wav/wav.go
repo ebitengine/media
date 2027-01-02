@@ -172,16 +172,20 @@ func NewDecoder(r io.Reader) (media.Decoder, error) {
 	}
 
 	var totalFrames int64
+	samples := int64(-1)
+	duration := time.Duration(-1)
 	if dataSize >= 0 {
 		totalFrames = dataSize / int64(blockAlign)
+		samples = totalFrames
+		duration = framesToDuration(totalFrames, sampleRate)
 	}
 	stream := media.StreamInfo{
 		Index:      0,
 		Type:       media.MediaTypeAudio,
-		Duration:   framesToDuration(totalFrames, sampleRate),
+		Duration:   duration,
 		SampleRate: sampleRate,
 		Channels:   channels,
-		Samples:    totalFrames,
+		Samples:    samples,
 	}
 
 	return &decoder{

@@ -115,8 +115,8 @@ func newVorbisDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, 
 	dataStartOffset := oggReader.Offset()
 
 	totalGranules := int64(-1)
-	var samples int64
-	var duration time.Duration
+	samples := int64(-1)
+	duration := time.Duration(-1)
 	if seekable {
 		lastGranule, err := oggReader.LastGranulePosition(serial)
 		if err != nil {
@@ -178,8 +178,8 @@ func newOpusDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, se
 
 	preSkip := int64(head.PreSkip)
 	totalGranules := int64(-1)
-	var samples int64
-	var duration time.Duration
+	samples := int64(-1)
+	duration := time.Duration(-1)
 	if seekable {
 		lastGranule, err := oggReader.LastGranulePosition(serial)
 		if err != nil {
