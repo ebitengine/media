@@ -256,7 +256,7 @@ func TestWAVIntegrationAllFormats(t *testing.T) {
 			if len(streams) != 1 {
 				t.Fatalf("len(Streams) = %d, want 1", len(streams))
 			}
-			if streams[0].Type != media.MediaTypeAudio || streams[0].SampleRate != sampleRate || streams[0].Channels != channels {
+			if streams[0].Type != media.MediaTypeAudio || streams[0].Codec != media.CodecPCM || streams[0].SampleRate != sampleRate || streams[0].Channels != channels {
 				t.Errorf("unexpected stream info: %+v", streams[0])
 			}
 
@@ -373,16 +373,19 @@ func TestOggEndToEnd(t *testing.T) {
 	tests := []struct {
 		name       string
 		file       string
+		codec      media.Codec
 		sampleRate int
 	}{
 		{
 			name:       "vorbis",
 			file:       "mono.ogg",
+			codec:      media.CodecVorbis,
 			sampleRate: 44100,
 		},
 		{
 			name:       "opus",
 			file:       "opus_celt_stereo.opus",
+			codec:      media.CodecOpus,
 			sampleRate: 48000,
 		},
 	}
@@ -410,7 +413,7 @@ func TestOggEndToEnd(t *testing.T) {
 					t.Errorf("format = %q, want %q", format, "ogg")
 				}
 				streams := dec.Streams()
-				if len(streams) != 1 || streams[0].Type != media.MediaTypeAudio || streams[0].SampleRate != tc.sampleRate || streams[0].Duration <= 0 || streams[0].Samples <= 0 {
+				if len(streams) != 1 || streams[0].Type != media.MediaTypeAudio || streams[0].Codec != tc.codec || streams[0].SampleRate != tc.sampleRate || streams[0].Duration <= 0 || streams[0].Samples <= 0 {
 					t.Fatalf("unexpected streams: %+v", streams)
 				}
 				var decoded int64
@@ -451,6 +454,9 @@ func TestOggEndToEnd(t *testing.T) {
 				}
 				if format != "ogg" {
 					t.Errorf("format = %q, want %q", format, "ogg")
+				}
+				if got := dec.Streams()[0].Codec; got != tc.codec {
+					t.Errorf("Codec = %q, want %q", got, tc.codec)
 				}
 				if got := dec.Streams()[0].Duration; got != -1 {
 					t.Errorf("Duration = %v, want -1", got)

@@ -135,6 +135,7 @@ func newVorbisDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, 
 		stream: media.StreamInfo{
 			Index:      0,
 			Type:       media.MediaTypeAudio,
+			Codec:      media.CodecVorbis,
 			Duration:   duration,
 			SampleRate: vorbisDec.SampleRate(),
 			Channels:   vorbisDec.Channels(),
@@ -198,6 +199,7 @@ func newOpusDecoder(oggReader *internalogg.Reader, bosPkt internalogg.Packet, se
 		stream: media.StreamInfo{
 			Index:      0,
 			Type:       media.MediaTypeAudio,
+			Codec:      media.CodecOpus,
 			Duration:   duration,
 			SampleRate: opusDec.SampleRate(),
 			Channels:   opusDec.Channels(),

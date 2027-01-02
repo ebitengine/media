@@ -123,7 +123,7 @@ func TestUnknownAndOddChunks(t *testing.T) {
 	if len(streams) != 1 {
 		t.Fatalf("len(Streams) = %d, want 1", len(streams))
 	}
-	if streams[0].Type != media.MediaTypeAudio || streams[0].SampleRate != 8000 || streams[0].Channels != 1 {
+	if streams[0].Type != media.MediaTypeAudio || streams[0].Codec != media.CodecPCM || streams[0].SampleRate != 8000 || streams[0].Channels != 1 {
 		t.Errorf("unexpected stream info: %+v", streams[0])
 	}
 	if wantDur := 500 * time.Microsecond; streams[0].Duration != wantDur {
@@ -254,7 +254,11 @@ func TestNonSeekableReader(t *testing.T) {
 	if len(frame.Samples) != 2 || frame.Samples[0] != 0 || frame.Samples[1] != 0.5 {
 		t.Errorf("Samples = %v, want [0 0.5]", frame.Samples)
 	}
-	if info := d.Streams()[0]; info.Samples != int64(len(frame.Samples)/info.Channels) {
+	info := d.Streams()[0]
+	if info.Codec != media.CodecPCM {
+		t.Errorf("StreamInfo.Codec = %q, want %q", info.Codec, media.CodecPCM)
+	}
+	if info.Samples != int64(len(frame.Samples)/info.Channels) {
 		t.Errorf("StreamInfo.Samples = %d, want %d", info.Samples, len(frame.Samples)/info.Channels)
 	}
 }

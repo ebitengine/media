@@ -136,36 +136,42 @@ func TestStreamsAndDecode(t *testing.T) {
 	tests := []struct {
 		name       string
 		file       string
+		codec      media.Codec
 		sampleRate int
 		channels   int
 	}{
 		{
 			name:       "mono",
 			file:       "mono.ogg",
+			codec:      media.CodecVorbis,
 			sampleRate: 44100,
 			channels:   1,
 		},
 		{
 			name:       "stereo",
 			file:       "stereo.ogg",
+			codec:      media.CodecVorbis,
 			sampleRate: 48000,
 			channels:   2,
 		},
 		{
 			name:       "opus_celt_stereo",
 			file:       "opus_celt_stereo.opus",
+			codec:      media.CodecOpus,
 			sampleRate: 48000,
 			channels:   2,
 		},
 		{
 			name:       "opus_silk_mono",
 			file:       "opus_silk_mono.opus",
+			codec:      media.CodecOpus,
 			sampleRate: 48000,
 			channels:   1,
 		},
 		{
 			name:       "opus_hybrid_stereo",
 			file:       "opus_hybrid_stereo.opus",
+			codec:      media.CodecOpus,
 			sampleRate: 48000,
 			channels:   2,
 		},
@@ -184,7 +190,7 @@ func TestStreamsAndDecode(t *testing.T) {
 				t.Fatalf("len(Streams) = %d, want 1", len(streams))
 			}
 			info := streams[0]
-			if info.Index != 0 || info.Type != media.MediaTypeAudio || info.SampleRate != tc.sampleRate || info.Channels != tc.channels {
+			if info.Index != 0 || info.Type != media.MediaTypeAudio || info.Codec != tc.codec || info.SampleRate != tc.sampleRate || info.Channels != tc.channels {
 				t.Errorf("unexpected StreamInfo: %+v", info)
 			}
 			if info.Duration <= 0 {
@@ -226,16 +232,19 @@ func TestNonZeroInitialOffsetAndNonSeekable(t *testing.T) {
 	tests := []struct {
 		name    string
 		file    string
+		codec   media.Codec
 		seekEps float64
 	}{
 		{
 			name:    "vorbis_mono",
 			file:    "mono.ogg",
+			codec:   media.CodecVorbis,
 			seekEps: 1e-6,
 		},
 		{
 			name:    "opus_celt_stereo",
 			file:    "opus_celt_stereo.opus",
+			codec:   media.CodecOpus,
 			seekEps: 1e-3,
 		},
 	}
@@ -262,6 +271,9 @@ func TestNonZeroInitialOffsetAndNonSeekable(t *testing.T) {
 				d, err := ogg.NewDecoder(rs)
 				if err != nil {
 					t.Fatalf("NewDecoder failed: %v", err)
+				}
+				if got := d.Streams()[0].Codec; got != tc.codec {
+					t.Errorf("Codec = %q, want %q", got, tc.codec)
 				}
 				if got := d.Streams()[0].Duration; got != wantInfo.Duration {
 					t.Errorf("Duration = %v, want %v", got, wantInfo.Duration)
@@ -310,6 +322,9 @@ func TestNonZeroInitialOffsetAndNonSeekable(t *testing.T) {
 				})
 				if err != nil {
 					t.Fatalf("NewDecoder failed: %v", err)
+				}
+				if got := d.Streams()[0].Codec; got != tc.codec {
+					t.Errorf("Codec = %q, want %q", got, tc.codec)
 				}
 				if got := d.Streams()[0].Duration; got != -1 {
 					t.Errorf("Duration = %v, want -1", got)

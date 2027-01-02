@@ -28,12 +28,24 @@ const (
 	MediaTypeVideo
 )
 
+// Codec identifies the encoding of a media stream.
+type Codec string
+
+const (
+	CodecUnknown Codec = ""
+	CodecPCM     Codec = "pcm"
+	CodecVorbis  Codec = "vorbis"
+	CodecOpus    Codec = "opus"
+)
+
 // StreamInfo describes a single stream within a container.
 type StreamInfo struct {
 	// Index is the zero-based stream index within the container.
 	Index int
 	// Type is the media kind of the stream (audio or video).
 	Type MediaType
+	// Codec identifies the encoding of the stream, or CodecUnknown if unknown.
+	Codec Codec
 	// Duration is the total duration of the stream, or -1 (negative) if unknown.
 	// A value of 0 represents a known zero-length stream.
 	Duration time.Duration

@@ -182,6 +182,7 @@ func NewDecoder(r io.Reader) (media.Decoder, error) {
 	stream := media.StreamInfo{
 		Index:      0,
 		Type:       media.MediaTypeAudio,
+		Codec:      media.CodecPCM,
 		Duration:   duration,
 		SampleRate: sampleRate,
 		Channels:   channels,
